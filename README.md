@@ -86,6 +86,16 @@ DiskSpaceAnalyzer.exe /test
 
 `probe*.ps1` 和 `test-gui.ps1` 是从外部进程驱动窗口的脚本，用于开发时排查问题。它们默认在脚本所在目录找 exe 和夹具，放在别处时用 `-Exe`、`-Fixture` 覆盖。
 
+还有一个外部回归工具 `tools/menu_regression.cpp`，专门守右键菜单的重复弹出问题（见下方"已修复的缺陷"）。它必须从外部驱动，因为模态菜单循环在程序自己的消息泵里复现不出来：
+
+```cmd
+cl /nologo /EHsc /std:c++17 /O2 /DUNICODE /D_UNICODE ^
+   tools\menu_regression.cpp /Fe:menu_regression.exe user32.lib comctl32.lib
+menu_regression.exe 0     :: 0 = Open，1 = Open in New Window，2 = Open in Explorer
+```
+
+它用真实鼠标事件打开菜单、再用真实左键点掉某一项，然后轮询菜单是否会再次出现。期望输出 `MENUS_OPEN=1`、`REAPPEAR_SAMPLES=0`、`RUN1_RESULT=CLEAN`。
+
 ## 命令行
 
 ```cmd
@@ -95,6 +105,14 @@ DiskSpaceAnalyzer.exe /test               :: 跑内置自测
 ```
 
 目录参数可以带引号也可以不带；带引号时后面的内容会被忽略，方便以后追加开关。路径不存在时回退到默认起始目录，不会报错退出。这个参数是"在新窗口中打开"的实现基础——父进程用 `CreateProcessW` 拉起自己的一个副本，把目标目录作为参数传过去。
+
+## 已修复的缺陷
+
+**1.1.1 — 右键菜单点掉之后又自己弹回来。** 右键单击一次，列表控件既发 `NM_RCLICK` 通知、又发 `WM_CONTEXTMENU` 消息，两条路径各建了一个菜单。你左键点掉第一个菜单的瞬间，第二条消息被处理，第二个菜单立刻补上，看起来就是"菜单闪了一下又出来"。修法是删掉 `NM_RCLICK` 分支只留 `WM_CONTEXTMENU`（它同时覆盖键盘的菜单键），再加一个 `m_menuOpen` 重入标记，挡住极少数仍会重复投递的消息。
+
+**1.1.0 — 右键菜单所有项都点不动。** `TrackPopupMenu` 的返回值被丢弃，窗口又没收到 `WM_COMMAND`，命令从未分发。改用 `TPM_RETURNCMD` 取回菜单项 id 直接执行。
+
+这两个 bug 都是真实鼠标操作才会暴露的，之前用 `PostMessage` 模拟点击的验证方式看不出来。现在的做法是用 `SendInput` 产生真实鼠标事件，见 `tools/menu_regression.cpp`。
 
 ## 已知限制
 

@@ -527,11 +527,10 @@ LRESULT MainWindow::OnNotify(NMHDR* pnmh) {
         return 0;
     }
     case NM_RCLICK: {
-        NMITEMACTIVATE* nmia = reinterpret_cast<NMITEMACTIVATE*>(pnmh);
-        POINT pt;
-        GetCursorPos(&pt);
-        if (nmia->iItem >= 0) ShowItemContextMenu(pt.x, pt.y, nmia->iItem);
-        else ShowEmptyAreaContextMenu(pt.x, pt.y);
+        // Deliberately ignored: the ListView already reports right clicks via
+        // WM_CONTEXTMENU, which also covers the keyboard menu key. Handling
+        // both opened two menus for one physical click — the second popped up
+        // as soon as the user dismissed the first.
         return 0;
     }
     case LVN_COLUMNCLICK: {
@@ -610,6 +609,12 @@ LRESULT MainWindow::OnContextMenu(HWND hwndTarget, int x, int y) {
         return DefWindowProcW(m_hwnd, WM_CONTEXTMENU,
                                reinterpret_cast<WPARAM>(hwndTarget), MAKELPARAM(x, y));
 
+    // Windows can deliver a second WM_CONTEXTMENU for the same physical right
+    // click. It arrives while the first menu is still blocked inside
+    // TrackPopupMenu, so acting on it opens a duplicate menu the instant the
+    // user picks an item from the first one.
+    if (m_menuOpen) return 0;
+
     LVHITTESTINFO hti = {};
     hti.pt.x = x; hti.pt.y = y;
     ScreenToClient(m_hwndListView, &hti.pt);
@@ -666,10 +671,12 @@ void MainWindow::ShowItemContextMenu(int x, int y, int row) {
     // TPM_RETURNCMD makes TrackPopupMenu return the chosen id directly instead
     // of posting WM_COMMAND. Handling the return value keeps the menu working
     // regardless of whether the notification reaches this window.
+    m_menuOpen = true;
     WORD cmd = static_cast<WORD>(
         TrackPopupMenu(hMenu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON |
                                       TPM_RETURNCMD,
                        x, y, 0, m_hwnd, nullptr));
+    m_menuOpen = false;
     DestroyMenu(hMenu);
 
     if (cmd != 0) ExecuteContextCommand(cmd, row);
@@ -687,19 +694,27 @@ void MainWindow::ShowEmptyAreaContextMenu(int x, int y) {
     AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_PATH, L"Cop&y Folder Path");
     AppendMenuW(hMenu, MF_STRING, IDM_CTX_PROPERTIES, L"Folder Propert&ies");
 
-    TrackPopupMenu(hMenu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
-                   x, y, 0, m_hwnd, nullptr);
+    m_menuOpen = true;
+    WORD cmd = static_cast<WORD>(
+        TrackPopupMenu(hMenu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON |
+                                      TPM_RETURNCMD,
+                       x, y, 0, m_hwnd, nullptr));
+    m_menuOpen = false;
     DestroyMenu(hMenu);
+
+    if (cmd != 0) ExecuteContextCommand(cmd, -1);
 }
 
 void MainWindow::ExecuteContextCommand(WORD cmdId, int row) {
-    const ScanItem* item = ItemFromRow(row);
-    if (!item) {
+    // row == -1 means the command came from the empty-area menu and acts on
+    // the directory being viewed instead of a list entry.
+    const ScanItem* item = (row >= 0) ? ItemFromRow(row) : nullptr;
+    if (row >= 0 && !item) {
         SetStatusText(0, L"No item under the cursor");
         return;
     }
-    std::wstring path = item->fullPath;
-    bool isDir = item->isDirectory;
+    std::wstring path = (row >= 0 && item) ? item->fullPath : m_currentPath;
+    bool isDir = (row >= 0 && item) ? item->isDirectory : true;
 
     switch (cmdId) {
     case IDM_CTX_OPEN:
@@ -720,19 +735,19 @@ void MainWindow::ExecuteContextCommand(WORD cmdId, int row) {
         FileUtils::OpenPowerShell(isDir ? path : FileUtils::GetParentPath(path));
         break;
     case IDM_CTX_DELETE_RECYCLE:
-        if (FileUtils::DeleteToRecycleBin(m_hwnd, path)) {
+        if (row >= 0 && FileUtils::DeleteToRecycleBin(m_hwnd, path)) {
             SetStatusText(0, L"Deleted: " + item->name);
             RefreshCurrentDirectory();
         }
         break;
     case IDM_CTX_DELETE_PERMANENT:
-        if (FileUtils::PermanentDelete(m_hwnd, path)) {
+        if (row >= 0 && FileUtils::PermanentDelete(m_hwnd, path)) {
             SetStatusText(0, L"Permanently deleted: " + item->name);
             RefreshCurrentDirectory();
         }
         break;
     case IDM_CTX_RENAME:
-        ListView_EditLabel(m_hwndListView, row);
+        if (row >= 0) ListView_EditLabel(m_hwndListView, row);
         break;
     case IDM_CTX_PROPERTIES:
         FileUtils::ShowProperties(m_hwnd, path);
@@ -742,8 +757,10 @@ void MainWindow::ExecuteContextCommand(WORD cmdId, int row) {
         SetStatusText(0, L"Path copied to clipboard");
         break;
     case IDM_CTX_COPY_NAME:
-        FileUtils::CopyToClipboard(m_hwnd, item->name);
-        SetStatusText(0, L"Name copied to clipboard");
+        if (row >= 0) {
+            FileUtils::CopyToClipboard(m_hwnd, item->name);
+            SetStatusText(0, L"Name copied to clipboard");
+        }
         break;
     }
 }
@@ -773,25 +790,14 @@ LRESULT MainWindow::OnCommand(WORD id, WORD code, HWND hwndCtrl) {
     }
 
     // Context menu commands (act on selection, or current dir if none)
+    // Only context-menu ids reach ExecuteContextCommand; button and view ids
+    // were handled above.
+    if (id < IDM_CTX_OPEN || id > IDM_CTX_OPEN_NEW_WINDOW) return 0;
+
+    // A missing selection means "act on the directory being viewed", which is
+    // what row == -1 encodes.
     int row = GetSelectedRow();
-    if (row >= 0) {
-        ExecuteContextCommand(id, row);
-    } else {
-        switch (id) {
-        case IDM_CTX_OPEN_EXPLORER: FileUtils::OpenInExplorer(m_currentPath); break;
-        case IDM_CTX_OPEN_CMD:      FileUtils::OpenCommandPrompt(m_currentPath); break;
-        case IDM_CTX_OPEN_POWERSHELL: FileUtils::OpenPowerShell(m_currentPath); break;
-        case IDM_CTX_OPEN_NEW_WINDOW:
-            if (!FileUtils::LaunchNewInstance(m_currentPath))
-                SetStatusText(0, L"Failed to start a new instance");
-            break;
-        case IDM_CTX_PROPERTIES:    FileUtils::ShowProperties(m_hwnd, m_currentPath); break;
-        case IDM_CTX_COPY_PATH:
-            FileUtils::CopyToClipboard(m_hwnd, m_currentPath);
-            SetStatusText(0, L"Path copied to clipboard");
-            break;
-        }
-    }
+    ExecuteContextCommand(id, row);
     return 0;
 }
 

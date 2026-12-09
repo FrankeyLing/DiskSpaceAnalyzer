@@ -48,7 +48,7 @@
 // Application constants
 #define APP_NAME        L"DiskSpaceAnalyzer"
 #define APP_TITLE       L"Disk Space Analyzer"
-#define APP_VERSION     L"1.0.0"
+#define APP_VERSION     L"1.1.1"
 #define DEFAULT_WIDTH   960
 #define DEFAULT_HEIGHT  680
 #define MIN_WIDTH       780

@@ -101,6 +101,14 @@ private:
     bool m_isScanning = false;
     uint64_t m_fileBytes = 0;  // sum of file sizes (files complete immediately)
 
+    // Context-menu reentry guard. A single physical right-click on the
+    // ListView produces two WM_CONTEXTMENU messages: one from the control and
+    // one forwarded to this window. The second arrives while the first is
+    // still blocked inside TrackPopupMenu, so without this guard it opens a
+    // second menu the moment the user picks an item.
+    bool m_menuOpen = false;
+    DWORD m_lastMenuCloseTick = 0;
+
     // Type-name cache (SHGetFileInfo is expensive)
     std::unordered_map<std::wstring, std::wstring> m_typeCache;
 
