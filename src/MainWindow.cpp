@@ -11,8 +11,8 @@ const wchar_t* MainWindow::CLASS_NAME = L"DiskSpaceAnalyzerMainWindow";
 #define WM_SCAN_ITEM    (WM_APP + 1)
 #define WM_SCAN_DONE    (WM_APP + 2)
 
-MainWindow::MainWindow(HINSTANCE hInstance)
-    : m_hInstance(hInstance) {}
+MainWindow::MainWindow(HINSTANCE hInstance, const std::wstring& initialPath)
+    : m_hInstance(hInstance), m_initialPath(initialPath) {}
 
 MainWindow::~MainWindow() {
     // Ensure all worker threads are joined before destruction completes.
@@ -105,10 +105,14 @@ LRESULT MainWindow::OnCreate() {
     CreateListView();
     CreateStatusBar();
 
-    // Start at the root of the drive the executable lives on, falling back
-    // to D:\ and then C:\ if anything goes wrong.
+    // Start at the directory given on the command line when it exists.
+    // Otherwise fall back to the root of the drive the executable lives on,
+    // then to D:\ and C:\ if anything goes wrong.
     std::wstring startPath;
-    {
+    if (!m_initialPath.empty() && FileUtils::PathExists(m_initialPath)) {
+        startPath = m_initialPath;
+    }
+    if (startPath.empty()) {
         wchar_t exePath[MAX_PATH] = {};
         if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0) {
             std::wstring dir(exePath);
@@ -631,6 +635,7 @@ void MainWindow::ShowItemContextMenu(int x, int y, int row) {
 
     if (item->isDirectory) {
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN, L"&Open");
+        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_NEW_WINDOW, L"Open in New &Window");
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_EXPLORER, L"Open in &Explorer");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_CMD, L"Open &Command Prompt here");
@@ -658,9 +663,16 @@ void MainWindow::ShowItemContextMenu(int x, int y, int row) {
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_NAME, L"Copy &Name");
     }
 
-    TrackPopupMenu(hMenu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
-                   x, y, 0, m_hwnd, nullptr);
+    // TPM_RETURNCMD makes TrackPopupMenu return the chosen id directly instead
+    // of posting WM_COMMAND. Handling the return value keeps the menu working
+    // regardless of whether the notification reaches this window.
+    WORD cmd = static_cast<WORD>(
+        TrackPopupMenu(hMenu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON |
+                                      TPM_RETURNCMD,
+                       x, y, 0, m_hwnd, nullptr));
     DestroyMenu(hMenu);
+
+    if (cmd != 0) ExecuteContextCommand(cmd, row);
 }
 
 void MainWindow::ShowEmptyAreaContextMenu(int x, int y) {
@@ -682,7 +694,10 @@ void MainWindow::ShowEmptyAreaContextMenu(int x, int y) {
 
 void MainWindow::ExecuteContextCommand(WORD cmdId, int row) {
     const ScanItem* item = ItemFromRow(row);
-    if (!item) return;
+    if (!item) {
+        SetStatusText(0, L"No item under the cursor");
+        return;
+    }
     std::wstring path = item->fullPath;
     bool isDir = item->isDirectory;
 
@@ -690,6 +705,10 @@ void MainWindow::ExecuteContextCommand(WORD cmdId, int row) {
     case IDM_CTX_OPEN:
         if (isDir) NavigateTo(path);
         else ShellExecuteW(m_hwnd, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    case IDM_CTX_OPEN_NEW_WINDOW:
+        if (!FileUtils::LaunchNewInstance(isDir ? path : FileUtils::GetParentPath(path)))
+            SetStatusText(0, L"Failed to start a new instance");
         break;
     case IDM_CTX_OPEN_EXPLORER:
         FileUtils::OpenInExplorer(path);
@@ -762,6 +781,10 @@ LRESULT MainWindow::OnCommand(WORD id, WORD code, HWND hwndCtrl) {
         case IDM_CTX_OPEN_EXPLORER: FileUtils::OpenInExplorer(m_currentPath); break;
         case IDM_CTX_OPEN_CMD:      FileUtils::OpenCommandPrompt(m_currentPath); break;
         case IDM_CTX_OPEN_POWERSHELL: FileUtils::OpenPowerShell(m_currentPath); break;
+        case IDM_CTX_OPEN_NEW_WINDOW:
+            if (!FileUtils::LaunchNewInstance(m_currentPath))
+                SetStatusText(0, L"Failed to start a new instance");
+            break;
         case IDM_CTX_PROPERTIES:    FileUtils::ShowProperties(m_hwnd, m_currentPath); break;
         case IDM_CTX_COPY_PATH:
             FileUtils::CopyToClipboard(m_hwnd, m_currentPath);

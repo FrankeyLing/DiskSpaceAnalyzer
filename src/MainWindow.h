@@ -14,7 +14,9 @@
 
 class MainWindow {
 public:
-    MainWindow(HINSTANCE hInstance);
+    // initialPath: directory to show on startup. Empty means "root of the
+    // drive the executable lives on", the historical default.
+    MainWindow(HINSTANCE hInstance, const std::wstring& initialPath = std::wstring());
     ~MainWindow();
 
     bool Create(int nCmdShow);
@@ -86,6 +88,7 @@ private:
 
     // Data
     std::wstring m_currentPath;
+    std::wstring m_initialPath;  // from the command line, may be empty
     DirScanner m_scanner;
     std::shared_ptr<ScanSession> m_session;  // current scan session (UI snapshot)
     uint64_t m_currentGen = 0;

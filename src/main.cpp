@@ -2,7 +2,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <cstdlib>
-#include <string>
+#include <cwctype>
 #include <string>
 #include "MainWindow.h"
 #include "SelfTest.h"
@@ -68,12 +68,41 @@ static LONG CALLBACK CrashHandler(PEXCEPTION_POINTERS pExceptionInfo) {
     return EXCEPTION_CONTINUE_SEARCH; // Let default handler run
 }
 
+// Parse the command line for a directory to open at startup. Accepts either
+// a quoted path ("D:\Some Folder") or an unquoted one. Returns an empty
+// string when the line carries no usable path, so callers fall back to the
+// default start directory.
+static std::wstring ParseDirectoryArgument(const std::wstring& cmdLine) {
+    // Strip leading whitespace.
+    size_t i = 0;
+    while (i < cmdLine.size() && iswspace(cmdLine[i])) ++i;
+    if (i >= cmdLine.size()) return std::wstring();
+
+    // A leading quote delimits the path; anything after the closing quote is
+    // ignored, so callers may append flags later without breaking this.
+    if (cmdLine[i] == L'"') {
+        size_t close = cmdLine.find(L'"', i + 1);
+        if (close == std::wstring::npos) return std::wstring();
+        return cmdLine.substr(i + 1, close - i - 1);
+    }
+
+    // Unquoted: take the rest of the line, trimming trailing whitespace.
+    std::wstring path = cmdLine.substr(i);
+    while (!path.empty() && iswspace(path.back())) path.pop_back();
+    return path;
+}
+
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                      LPWSTR lpCmdLine, int nCmdShow) {
     // Check for self-test mode: /test or --test
     std::wstring cmd(lpCmdLine ? lpCmdLine : L"");
     bool selfTest = (cmd.find(L"/test") != std::wstring::npos ||
                      cmd.find(L"--test") != std::wstring::npos);
+
+    // A bare directory argument means "start here". This is how the
+    // "Open in New Window" context command hands off to a second process.
+    std::wstring initialPath;
+    if (!selfTest) initialPath = ParseDirectoryArgument(cmd);
     // Initialize common controls
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(INITCOMMONCONTROLSEX);
@@ -107,7 +136,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     }
 
     // Create and run the application
-    MainWindow app(hInstance);
+    MainWindow app(hInstance, initialPath);
 
     if (!app.Create(nCmdShow)) {
         MessageBoxW(nullptr, L"Failed to create main window.",

@@ -32,6 +32,11 @@ void OpenCommandPrompt(const std::wstring& directory);
 // Open PowerShell at the specified directory.
 void OpenPowerShell(const std::wstring& directory);
 
+// Launch a second instance of this executable, positioned at the given
+// directory. Each call creates an independent process with its own window.
+// Returns true if the new process was started.
+bool LaunchNewInstance(const std::wstring& directory);
+
 // Delete file/folder to Recycle Bin (with undo support).
 // Returns true on success.
 bool DeleteToRecycleBin(HWND hwnd, const std::wstring& path);

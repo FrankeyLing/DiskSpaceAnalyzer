@@ -142,6 +142,37 @@ void OpenPowerShell(const std::wstring& directory) {
     ShellExecuteExW(&sei);
 }
 
+bool LaunchNewInstance(const std::wstring& directory) {
+    // Resolve this module's own path: the new process must be the same exe,
+    // not whatever happens to be first on PATH.
+    wchar_t exePath[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0)
+        return false;
+
+    // Pass the directory as a single quoted argument so spaces survive.
+    std::wstring args = L"\"" + directory + L"\"";
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+
+    // CreateProcessW may modify the command line buffer, so hand it a
+    // writable copy rather than a string literal.
+    std::wstring cmdLine = L"\"" + std::wstring(exePath) + L"\" " + args;
+
+    BOOL ok = CreateProcessW(exePath, &cmdLine[0],
+                             nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+                             &si, &pi);
+    if (!ok)
+        return false;
+
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
 bool DeleteToRecycleBin(HWND hwnd, const std::wstring& path) {
     if (!PathExists(path))
         return false;

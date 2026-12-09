@@ -27,6 +27,7 @@
 #define IDM_CTX_COPY_NAME        3008
 #define IDM_CTX_OPEN_CMD         3009
 #define IDM_CTX_OPEN_POWERSHELL  3010
+#define IDM_CTX_OPEN_NEW_WINDOW  3011
 
 // Custom messages
 #define WM_SCAN_PROGRESS   (WM_USER + 100)

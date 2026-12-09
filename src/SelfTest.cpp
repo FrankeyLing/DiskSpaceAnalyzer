@@ -1,6 +1,8 @@
 #include "SelfTest.h"
 #include "resource.h"
+#include "FileUtils.h"
 #include <commctrl.h>
+#include <tlhelp32.h>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -304,7 +306,41 @@ void SelfTest::Run(HINSTANCE hInstance, const std::wstring& fixturePath) {
         LogResult(L"T14_FixtureRefresh", ok, L"count=" + std::to_wstring(c));
     }
 
-    // ---- T15: Clean exit ----
-    LogResult(L"T15_CleanExit", true, L"Test suite complete");
+    // ---- T15: "Open in New Window" starts an independent process ----
+    {
+        // Count this executable's processes before and after, ignoring the
+        // one running this test. A spawn shows up as a net increase.
+        auto countSelf = []() -> int {
+            wchar_t exePath[MAX_PATH] = {};
+            if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0) return -1;
+            std::wstring target(exePath);
+            HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snap == INVALID_HANDLE_VALUE) return -1;
+            PROCESSENTRY32W pe = {};
+            pe.dwSize = sizeof(pe);
+            int n = 0;
+            if (Process32FirstW(snap, &pe)) {
+                do {
+                    if (_wcsicmp(pe.szExeFile, target.substr(target.find_last_of(L"\\/") + 1).c_str()) == 0)
+                        ++n;
+                } while (Process32NextW(snap, &pe));
+            }
+            CloseHandle(snap);
+            return n;
+        };
+
+        int before = countSelf();
+        bool launched = FileUtils::LaunchNewInstance(fixturePath);
+        // Give the child time to appear in the process list.
+        Sleep(2500);
+        int after = countSelf();
+        bool ok = launched && before > 0 && after > before;
+        LogResult(L"T15_NewWindowSpawn", ok,
+                  L"before=" + std::to_wstring(before) +
+                  L" after=" + std::to_wstring(after));
+    }
+
+    // ---- T16: Clean exit ----
+    LogResult(L"T16_CleanExit", true, L"Test suite complete");
     EndTest(g_failed);
 }
