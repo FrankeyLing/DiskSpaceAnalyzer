@@ -1,0 +1,97 @@
+# DiskSpaceAnalyzer
+
+一个原生 Win32 的磁盘空间查看器：输入路径，列出每个子项占用的空间，按大小排序，直接就地删除。整个程序只有一个 exe，不依赖运行时库，不需要安装。
+
+## 它解决什么问题
+
+系统自带的资源管理器只能告诉你文件夹有多大，却不能告诉你这层目录里到底是谁在吃空间。你点开一个 300 GB 的文件夹，看到十几个子目录，得一个个右键属性才能判断该删哪个。
+
+这个程序把当前目录的每个子项折叠成一行：名字、总大小、类型、修改时间。大小是递归算出来的，包含所有后代文件。点一下"大小"列排序，最大的就在最上面。
+
+## 界面与操作
+
+窗口从上到下是三部分：地址栏（含浏览、上一级、刷新按钮）、文件列表、状态栏。
+
+| 操作 | 效果 |
+| --- | --- |
+| 地址栏输入路径回车 | 跳到该目录 |
+| 列表里双击文件夹 | 进入该文件夹 |
+| `Backspace` | 回到上一级（等价于"上一级"按钮） |
+| 列标题单击 | 按该列排序，再点一次切换升序降序 |
+| 右键条目 | 打开上下文菜单（见下） |
+| `Delete` | 把选中项删到回收站 |
+| `Shift`+`Delete` | 永久删除选中项 |
+
+上下文菜单分两类。文件夹上有：打开、在资源管理器中打开、在此处打开命令提示符、在此处打开 PowerShell、删除（回收站）、永久删除、重命名、属性、复制路径、复制名称。文件上少了两个"在此处打开"的项，多一个"在资源管理器中显示"。
+
+状态栏实时显示三件事：已扫描的目录数占总数（`Scanning 12 / 340`）、条目总数、累计总大小，以及文件夹与文件的分别计数。扫描在后台多线程进行，界面不会卡住，结果边扫边出。
+
+## 扫描行为
+
+进入一个目录时，程序先同步枚举出直接子项，这步很快，列表立刻就有内容。随后每个子文件夹进入任务队列，由工作线程递归累加大小。
+
+线程数取 `std::thread::hardware_concurrency()`，上限 32，且不超过任务数。一次扫描是一个独立的会话对象，所有工作线程共享它的所有权；导航到别处时旧会话只是被取消，线程自然退出，不存在访问已释放内存的窗口。
+
+有几类目录会被跳过，因为遍历它们要么没权限、要么会走出本卷范围、要么全是系统链接造成重复计数：
+
+```
+System Volume Information   $Recycle.Bin   $WinREAgent   Recovery
+Config.Msi   MSOCache   $WINDOWS.~BT   $Windows.~WS   WindowsApps   WinSxS
+```
+
+重解析点（符号链接、目录联接）同样跳过，否则一个指向父目录的联接会让扫描无限递归。
+
+**因此扫描总计不等于卷的已用空间。** 被跳过的目录、以及没有权限读取的目录，其大小都不计入。要判断一个卷的真实占用，得另外看系统报告的数字。
+
+## 构建
+
+源码是纯 C++17 加 Win32 API，五个 `.cpp` 手工用 `cl.exe` / `link.exe` 编译，没有 `.sln` / `.vcxproj`。依赖库：`user32` `gdi32` `comctl32` `shell32` `shlwapi` `ole32` `oleaut32` `uuid` `advapi32` `kernel32`。
+
+需要 Visual Studio 2022 的 C++ 工具链。仓库里三个脚本都没能在只装了 **BuildTools**（而非 Community）的机器上直接跑通：
+
+- `build.ps1` 和 `build.cmd` 把工具链路径写死成 `...\2022\Community\VC\Tools\MSVC`，Community 不存在时报 `No MSVC found`。
+- `build-vs.cmd` 想用 `vswhere.exe` 自动定位，但调用时没加 `-products *`。vswhere 默认只报 Community 和 Professional 一类的产品，BuildTools 不在其中，于是它输出空、脚本报 `vswhere did not find Visual Studio`。
+
+装的是 BuildTools 的话，先确认 `vcvars64.bat` 的位置：
+
+```cmd
+"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+```
+
+拿到安装根目录后，照着下面的命令编译（把第一行的路径换成你的）。这是交互式 `cmd` 里逐行执行的写法，存成 `.cmd` 文件跑的话把 `%S` 写成 `%%S`：
+
+```cmd
+call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+mkdir out & cd out
+set CFLAGS=/nologo /c /EHsc /EHa /std:c++17 /O2 /Oi /GL /Gy /GR- /W3 /utf-8 /DUNICODE /D_UNICODE /DWIN32 /D_WIN32 /DNDEBUG /DWINVER=0x0601 /D_WIN32_WINNT=0x0601
+for %S in (main MainWindow DirScanner FileUtils SelfTest) do cl.exe %CFLAGS% ..\src\%S.cpp /Fo%S.obj
+link.exe /nologo /MACHINE:X64 /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /OUT:DiskSpaceAnalyzer.exe main.obj MainWindow.obj DirScanner.obj FileUtils.obj SelfTest.obj user32.lib gdi32.lib comctl32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib uuid.lib advapi32.lib kernel32.lib
+```
+
+产物约 390 KB，静态链接 C 运行时，拷到任何 64 位 Windows 上双击即可运行。
+
+## 自测
+
+程序内置一套窗口级自测，不依赖外部框架。以 `/test` 参数启动：
+
+```cmd
+DiskSpaceAnalyzer.exe /test
+```
+
+它会在 exe 同级目录找 `FixtureTest` 作为测试夹具，依次验证默认路径、目录枚举、导航、返回、刷新、路径规范化、非法路径处理、15 次连续快速切换不崩溃、以及新增文件后刷新能看见。结果写到 `%TEMP%\DSATestResults.log`，同时也打到控制台。
+
+跑自测需要自备夹具目录，至少含 6 个条目（例如 `Alpha/`、`Beta/` 两个子目录加四个文件）。夹具不足 6 项时 `T14_FixtureRefresh` 会失败，因为它预期新增一个文件后总数达到 6。
+
+`probe*.ps1` 和 `test-gui.ps1` 是从外部进程驱动窗口的脚本，用于开发时排查问题。它们默认在脚本所在目录找 exe 和夹具，放在别处时用 `-Exe`、`-Fixture` 覆盖。
+
+## 已知限制
+
+- 只对**当前展开的这一层**做递归统计，不会预先算出整棵树的树状图；要看深层占用得逐层进入。
+- 大小计算扫的是文件系统元数据，单个几百万文件的目录会明显变慢。
+- 没有权限的目录静默跳过，不报告"有多少空间没能统计"。
+- 删除操作直接调 `SHFileOperation` / `DeleteFile`，不经过回收站的卷影副本；永久删除不弹二次确认以外的保护。
+- 界面只有英文，字符串写死在源码里。
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。

@@ -1,0 +1,108 @@
+﻿#pragma once
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <commctrl.h>
+#include <string>
+#include <vector>
+#include <memory>
+#include <unordered_map>
+
+#include "DirScanner.h"
+#include "FileUtils.h"
+#include "resource.h"
+
+class MainWindow {
+public:
+    MainWindow(HINSTANCE hInstance);
+    ~MainWindow();
+
+    bool Create(int nCmdShow);
+    int Run();
+    HWND GetHwnd() const { return m_hwnd; }
+
+private:
+    static LRESULT CALLBACK WndProcStatic(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    LRESULT WndProc(UINT msg, WPARAM wp, LPARAM lp);
+
+    LRESULT OnCreate();
+    LRESULT OnDestroy();
+    LRESULT OnSize(int width, int height);
+    LRESULT OnNotify(NMHDR* pnmh);
+    LRESULT OnContextMenu(HWND hwndTarget, int x, int y);
+    LRESULT OnCommand(WORD id, WORD code, HWND hwndCtrl);
+    LRESULT OnTimer(WPARAM timerId);
+
+    // Scan notifications (session-based, generation-checked)
+    LRESULT OnScanItemReady(WPARAM wp, LPARAM lp);
+    LRESULT OnScanComplete(WPARAM wp, LPARAM lp);
+
+    // UI creation
+    void CreateAddressBar();
+    void CreateListView();
+    void CreateStatusBar();
+    void LayoutControls(int width, int height);
+    int MeasureButtonWidth(const std::wstring& text);
+
+    // Navigation
+    void NavigateTo(const std::wstring& path);
+    void NavigateUp();
+    void RefreshCurrentDirectory();
+
+    // Scan / list management
+    void StartScan(const std::wstring& directory);
+    void PopulateListView();
+    void UpdateListViewItem(size_t itemIndex);
+    void ClearListView();
+
+    // Row <-> data index mapping (ListView rows reorder on sort)
+    int DataIndexFromRow(int row) const;         // via item lParam
+    const ScanItem* ItemFromRow(int row) const;  // null if invalid
+
+    // Sorting (manual, not listview-callback)
+    void SortItems(int column, bool ascending);
+
+    // Context menus
+    void ShowItemContextMenu(int x, int y, int row);
+    void ShowEmptyAreaContextMenu(int x, int y);
+    void ExecuteContextCommand(WORD cmdId, int row);
+
+    // Helpers
+    int GetSelectedRow();
+    void SetStatusText(int part, const std::wstring& text);
+    void UpdateStatusBar();
+    std::wstring TypeStringFor(const ScanItem& item);
+
+    // Window handles
+    HINSTANCE m_hInstance;
+    HWND m_hwnd = nullptr;
+    HWND m_hwndAddressBar = nullptr;
+    HWND m_hwndGoBtn = nullptr;
+    HWND m_hwndBrowseBtn = nullptr;
+    HWND m_hwndUpBtn = nullptr;
+    HWND m_hwndRefreshBtn = nullptr;
+    HWND m_hwndListView = nullptr;
+    HWND m_hwndStatusBar = nullptr;
+
+    // Data
+    std::wstring m_currentPath;
+    DirScanner m_scanner;
+    std::shared_ptr<ScanSession> m_session;  // current scan session (UI snapshot)
+    uint64_t m_currentGen = 0;
+
+    // Sorting
+    int m_sortColumn = COL_SIZE;
+    bool m_sortAscending = false;  // size desc by default
+
+    // Scan state
+    bool m_isScanning = false;
+    uint64_t m_fileBytes = 0;  // sum of file sizes (files complete immediately)
+
+    // Type-name cache (SHGetFileInfo is expensive)
+    std::unordered_map<std::wstring, std::wstring> m_typeCache;
+
+    // Fonts
+    HFONT m_hFont = nullptr;
+
+    static const wchar_t* CLASS_NAME;
+};

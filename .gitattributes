@@ -1,0 +1,19 @@
+# Batch and PowerShell scripts must keep CRLF: cmd.exe mis-parses LF-only
+# line endings around goto/call labels.
+*.cmd           text eol=crlf
+*.bat           text eol=crlf
+*.ps1           text eol=crlf
+
+# C++ sources build with either ending, but normalize to LF in the repo so
+# diffs stay clean across platforms.
+*.c             text eol=lf
+*.cpp           text eol=lf
+*.h             text eol=lf
+*.hpp           text eol=lf
+
+*.md            text eol=lf
+*.gitignore     text eol=lf
+*.gitattributes text eol=lf
+
+*.exe           binary
+*.pdb           binary

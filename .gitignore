@@ -1,0 +1,26 @@
+# Build output
+build/
+out/
+obj/
+bin/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# Self-test artifacts
+DSATestResults.log
+DiskSpaceAnalyzer_crash.log
+FixtureTest/
+
+# IDE
+.vs/
+*.user
+*.suo
+.vscode/
+
+# OS
+Thumbs.db
+desktop.ini
