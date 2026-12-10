@@ -67,7 +67,17 @@ private:
     // Context menus
     void ShowItemContextMenu(int x, int y, int row);
     void ShowEmptyAreaContextMenu(int x, int y);
-    void ExecuteContextCommand(WORD cmdId, int row);
+
+    // Commands run against an entry captured when its menu opened. They take
+    // the path rather than a row index: while the menu is modal a background
+    // scan can finish and re-sort the list, so a row index would address a
+    // different entry by the time the command runs.
+    void ExecuteItemCommand(WORD cmdId, const std::wstring& path,
+                            const std::wstring& name, bool isDir);
+    // Commands that act on the directory being viewed (empty-area menu).
+    void ExecuteFolderCommand(WORD cmdId);
+    // Current row displaying this path, or -1 if it is no longer listed.
+    int RowForPath(const std::wstring& path) const;
 
     // Helpers
     int GetSelectedRow();

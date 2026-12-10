@@ -546,9 +546,11 @@ LRESULT MainWindow::OnNotify(NMHDR* pnmh) {
         int row = GetSelectedRow();
         if (pnkd->wVKey == VK_DELETE) {
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            if (row >= 0)
-                ExecuteContextCommand(shift ? IDM_CTX_DELETE_PERMANENT
-                                             : IDM_CTX_DELETE_RECYCLE, row);
+            const ScanItem* item = (row >= 0) ? ItemFromRow(row) : nullptr;
+            if (item)
+                ExecuteItemCommand(shift ? IDM_CTX_DELETE_PERMANENT
+                                         : IDM_CTX_DELETE_RECYCLE,
+                                   item->fullPath, item->name, item->isDirectory);
         } else if (pnkd->wVKey == VK_BACK) {
             NavigateUp();
         } else if (pnkd->wVKey == VK_F5) {
@@ -615,6 +617,12 @@ LRESULT MainWindow::OnContextMenu(HWND hwndTarget, int x, int y) {
     // user picks an item from the first one.
     if (m_menuOpen) return 0;
 
+    // If the previous menu was dismissed for some other reason (a scan
+    // finishing, the window losing activation), a still-queued duplicate would
+    // otherwise reopen it immediately. Ignore notifications that arrive right
+    // after a menu closed; nobody right-clicks twice that fast on purpose.
+    if (GetTickCount() - m_lastMenuCloseTick < 300) return 0;
+
     LVHITTESTINFO hti = {};
     hti.pt.x = x; hti.pt.y = y;
     ScreenToClient(m_hwndListView, &hti.pt);
@@ -635,10 +643,19 @@ void MainWindow::ShowItemContextMenu(int x, int y, int row) {
     const ScanItem* item = ItemFromRow(row);
     if (!item) return;
 
+    // Capture the entry's identity before showing the menu. TrackPopupMenu
+    // runs a modal loop, and during it a background scan may finish and
+    // re-sort the list, so `row` can point at a different entry by the time
+    // the user picks a command. Names, paths and the file/dir flag are copied
+    // out now and never re-read from the list.
+    const std::wstring targetPath = item->fullPath;
+    const std::wstring targetName = item->name;
+    const bool targetIsDir = item->isDirectory;
+
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return;
 
-    if (item->isDirectory) {
+    if (targetIsDir) {
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN, L"&Open");
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_NEW_WINDOW, L"Open in New &Window");
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_EXPLORER, L"Open in &Explorer");
@@ -677,9 +694,10 @@ void MainWindow::ShowItemContextMenu(int x, int y, int row) {
                                       TPM_RETURNCMD,
                        x, y, 0, m_hwnd, nullptr));
     m_menuOpen = false;
+    m_lastMenuCloseTick = GetTickCount();
     DestroyMenu(hMenu);
 
-    if (cmd != 0) ExecuteContextCommand(cmd, row);
+    if (cmd != 0) ExecuteItemCommand(cmd, targetPath, targetName, targetIsDir);
 }
 
 void MainWindow::ShowEmptyAreaContextMenu(int x, int y) {
@@ -700,22 +718,28 @@ void MainWindow::ShowEmptyAreaContextMenu(int x, int y) {
                                       TPM_RETURNCMD,
                        x, y, 0, m_hwnd, nullptr));
     m_menuOpen = false;
+    m_lastMenuCloseTick = GetTickCount();
     DestroyMenu(hMenu);
 
-    if (cmd != 0) ExecuteContextCommand(cmd, -1);
+    if (cmd != 0) ExecuteFolderCommand(cmd);
 }
 
-void MainWindow::ExecuteContextCommand(WORD cmdId, int row) {
-    // row == -1 means the command came from the empty-area menu and acts on
-    // the directory being viewed instead of a list entry.
-    const ScanItem* item = (row >= 0) ? ItemFromRow(row) : nullptr;
-    if (row >= 0 && !item) {
-        SetStatusText(0, L"No item under the cursor");
-        return;
+int MainWindow::RowForPath(const std::wstring& path) const {
+    const int rows = ListView_GetItemCount(m_hwndListView);
+    for (int r = 0; r < rows; ++r) {
+        int di = DataIndexFromRow(r);
+        if (di < 0 || !m_session) continue;
+        if (di >= static_cast<int>(m_session->items.size())) continue;
+        if (m_session->items[di].fullPath == path) return r;
     }
-    std::wstring path = (row >= 0 && item) ? item->fullPath : m_currentPath;
-    bool isDir = (row >= 0 && item) ? item->isDirectory : true;
+    return -1;
+}
 
+void MainWindow::ExecuteItemCommand(WORD cmdId, const std::wstring& path,
+                                    const std::wstring& name, bool isDir) {
+    // The entry was captured when the menu opened. Mutating commands therefore
+    // re-verify that the path still exists before touching anything: while the
+    // menu was modal the file may have been deleted or moved by someone else.
     switch (cmdId) {
     case IDM_CTX_OPEN:
         if (isDir) NavigateTo(path);
@@ -726,6 +750,11 @@ void MainWindow::ExecuteContextCommand(WORD cmdId, int row) {
             SetStatusText(0, L"Failed to start a new instance");
         break;
     case IDM_CTX_OPEN_EXPLORER:
+        if (!FileUtils::PathExists(path)) {
+            SetStatusText(0, L"Gone: " + name);
+            RefreshCurrentDirectory();
+            break;
+        }
         FileUtils::OpenInExplorer(path);
         break;
     case IDM_CTX_OPEN_CMD:
@@ -735,21 +764,47 @@ void MainWindow::ExecuteContextCommand(WORD cmdId, int row) {
         FileUtils::OpenPowerShell(isDir ? path : FileUtils::GetParentPath(path));
         break;
     case IDM_CTX_DELETE_RECYCLE:
-        if (row >= 0 && FileUtils::DeleteToRecycleBin(m_hwnd, path)) {
-            SetStatusText(0, L"Deleted: " + item->name);
+        if (!FileUtils::PathExists(path)) {
+            SetStatusText(0, L"Already gone: " + name);
+            RefreshCurrentDirectory();
+            break;
+        }
+        if (FileUtils::DeleteToRecycleBin(m_hwnd, path)) {
+            SetStatusText(0, L"Deleted: " + name);
             RefreshCurrentDirectory();
         }
         break;
     case IDM_CTX_DELETE_PERMANENT:
-        if (row >= 0 && FileUtils::PermanentDelete(m_hwnd, path)) {
-            SetStatusText(0, L"Permanently deleted: " + item->name);
+        if (!FileUtils::PathExists(path)) {
+            SetStatusText(0, L"Already gone: " + name);
+            RefreshCurrentDirectory();
+            break;
+        }
+        if (FileUtils::PermanentDelete(m_hwnd, path)) {
+            SetStatusText(0, L"Permanently deleted: " + name);
             RefreshCurrentDirectory();
         }
         break;
-    case IDM_CTX_RENAME:
-        if (row >= 0) ListView_EditLabel(m_hwndListView, row);
+    case IDM_CTX_RENAME: {
+        // Inline editing needs a current row, so resolve it by path now
+        // instead of trusting the row captured when the menu opened.
+        int row = RowForPath(path);
+        if (row < 0) {
+            SetStatusText(0, L"Item is no longer listed: " + name);
+            break;
+        }
+        ListView_SetItemState(m_hwndListView, row,
+                              LVIS_SELECTED | LVIS_FOCUSED,
+                              LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EditLabel(m_hwndListView, row);
         break;
+    }
     case IDM_CTX_PROPERTIES:
+        if (!FileUtils::PathExists(path)) {
+            SetStatusText(0, L"Gone: " + name);
+            RefreshCurrentDirectory();
+            break;
+        }
         FileUtils::ShowProperties(m_hwnd, path);
         break;
     case IDM_CTX_COPY_PATH:
@@ -757,10 +812,30 @@ void MainWindow::ExecuteContextCommand(WORD cmdId, int row) {
         SetStatusText(0, L"Path copied to clipboard");
         break;
     case IDM_CTX_COPY_NAME:
-        if (row >= 0) {
-            FileUtils::CopyToClipboard(m_hwnd, item->name);
-            SetStatusText(0, L"Name copied to clipboard");
-        }
+        FileUtils::CopyToClipboard(m_hwnd, name);
+        SetStatusText(0, L"Name copied to clipboard");
+        break;
+    }
+}
+
+void MainWindow::ExecuteFolderCommand(WORD cmdId) {
+    switch (cmdId) {
+    case IDM_VIEW_REFRESH:
+        RefreshCurrentDirectory();
+        break;
+    case IDM_CTX_OPEN_EXPLORER: FileUtils::OpenInExplorer(m_currentPath); break;
+    case IDM_CTX_OPEN_CMD:      FileUtils::OpenCommandPrompt(m_currentPath); break;
+    case IDM_CTX_OPEN_POWERSHELL: FileUtils::OpenPowerShell(m_currentPath); break;
+    case IDM_CTX_OPEN_NEW_WINDOW:
+        if (!FileUtils::LaunchNewInstance(m_currentPath))
+            SetStatusText(0, L"Failed to start a new instance");
+        break;
+    case IDM_CTX_PROPERTIES:
+        FileUtils::ShowProperties(m_hwnd, m_currentPath);
+        break;
+    case IDM_CTX_COPY_PATH:
+        FileUtils::CopyToClipboard(m_hwnd, m_currentPath);
+        SetStatusText(0, L"Path copied to clipboard");
         break;
     }
 }
@@ -789,15 +864,15 @@ LRESULT MainWindow::OnCommand(WORD id, WORD code, HWND hwndCtrl) {
         return 0;
     }
 
-    // Context menu commands (act on selection, or current dir if none)
-    // Only context-menu ids reach ExecuteContextCommand; button and view ids
-    // were handled above.
+    // Context-menu ids arriving as ordinary WM_COMMAND (keyboard menu key).
+    // Resolve the selection to a path here so the command never depends on a
+    // row index that the list may have re-sorted since.
     if (id < IDM_CTX_OPEN || id > IDM_CTX_OPEN_NEW_WINDOW) return 0;
 
-    // A missing selection means "act on the directory being viewed", which is
-    // what row == -1 encodes.
     int row = GetSelectedRow();
-    ExecuteContextCommand(id, row);
+    const ScanItem* item = (row >= 0) ? ItemFromRow(row) : nullptr;
+    if (item) ExecuteItemCommand(id, item->fullPath, item->name, item->isDirectory);
+    else      ExecuteFolderCommand(id);
     return 0;
 }
 
