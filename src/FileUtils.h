@@ -42,8 +42,13 @@ bool LaunchNewInstance(const std::wstring& directory);
 bool DeleteToRecycleBin(HWND hwnd, const std::wstring& path);
 
 // Permanently delete file/folder (bypasses Recycle Bin, no undo).
-// Returns true on success.
+// Asks the user for confirmation first. Returns true on success.
 bool PermanentDelete(HWND hwnd, const std::wstring& path);
+
+// Permanently delete without any confirmation prompt. Used by multi-select
+// batch deletion, which confirms the whole batch once before starting.
+// Returns true on success.
+bool PermanentDeleteNoConfirm(HWND hwnd, const std::wstring& path);
 
 // Show the Windows Properties dialog for a file/folder.
 void ShowProperties(HWND hwnd, const std::wstring& path);

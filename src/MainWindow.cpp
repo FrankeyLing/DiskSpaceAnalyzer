@@ -629,9 +629,16 @@ LRESULT MainWindow::OnContextMenu(HWND hwndTarget, int x, int y) {
     int row = ListView_HitTest(m_hwndListView, &hti);
 
     if (row >= 0 && (hti.flags & LVHT_ONITEM)) {
-        ListView_SetItemState(m_hwndListView, row,
-                               LVIS_SELECTED | LVIS_FOCUSED,
-                               LVIS_SELECTED | LVIS_FOCUSED);
+        // Multi-select support: if the right-clicked row is part of the
+        // current selection, keep the whole selection (Explorer behavior).
+        // Only a right-click on an unselected row collapses the selection
+        // to that row. Never clear LVIS_FOCUSED: the focused row stays the
+        // anchor for single-target commands.
+        if (!(ListView_GetItemState(m_hwndListView, row, LVIS_SELECTED) & LVIS_SELECTED)) {
+            ListView_SetItemState(m_hwndListView, row,
+                                   LVIS_SELECTED | LVIS_FOCUSED,
+                                   LVIS_SELECTED | LVIS_FOCUSED);
+        }
         ShowItemContextMenu(x, y, row);
     } else {
         ShowEmptyAreaContextMenu(x, y);
@@ -643,7 +650,7 @@ void MainWindow::ShowItemContextMenu(int x, int y, int row) {
     const ScanItem* item = ItemFromRow(row);
     if (!item) return;
 
-    // Capture the entry's identity before showing the menu. TrackPopupMenu
+    // Capture the entries' identity before showing the menu. TrackPopupMenu
     // runs a modal loop, and during it a background scan may finish and
     // re-sort the list, so `row` can point at a different entry by the time
     // the user picks a command. Names, paths and the file/dir flag are copied
@@ -651,6 +658,23 @@ void MainWindow::ShowItemContextMenu(int x, int y, int row) {
     const std::wstring targetPath = item->fullPath;
     const std::wstring targetName = item->name;
     const bool targetIsDir = item->isDirectory;
+
+    // Multi-select: snapshot every selected row's entry. Mutating commands
+    // that act on the whole selection (delete) use this list; single-target
+    // commands (open, rename, properties) still use the anchor entry.
+    std::vector<std::wstring> selPaths;
+    std::vector<std::wstring> selNames;
+    {
+        int sel = -1;
+        while ((sel = ListView_GetNextItem(m_hwndListView, sel, LVNI_SELECTED)) != -1) {
+            const ScanItem* si = ItemFromRow(sel);
+            if (si) {
+                selPaths.push_back(si->fullPath);
+                selNames.push_back(si->name);
+            }
+        }
+    }
+    const bool multiSelect = selPaths.size() > 1;
 
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return;
@@ -697,7 +721,85 @@ void MainWindow::ShowItemContextMenu(int x, int y, int row) {
     m_lastMenuCloseTick = GetTickCount();
     DestroyMenu(hMenu);
 
-    if (cmd != 0) ExecuteItemCommand(cmd, targetPath, targetName, targetIsDir);
+    if (cmd != 0) {
+        if (multiSelect) {
+            ExecuteItemCommandMulti(cmd, selPaths, selNames, targetPath,
+                                    targetName, targetIsDir);
+        } else {
+            ExecuteItemCommand(cmd, targetPath, targetName, targetIsDir);
+        }
+    }
+}
+
+// Multi-select variant: mutating whole-selection commands (delete) run
+// against every entry snapshotted when the menu opened; everything else
+// falls back to the anchor entry the menu was opened on.
+void MainWindow::ExecuteItemCommandMulti(
+        WORD cmdId, const std::vector<std::wstring>& paths,
+        const std::vector<std::wstring>& names,
+        const std::wstring& anchorPath, const std::wstring& anchorName,
+        bool anchorIsDir) {
+    switch (cmdId) {
+    case IDM_CTX_DELETE_RECYCLE:
+    case IDM_CTX_DELETE_PERMANENT: {
+        const bool permanent = (cmdId == IDM_CTX_DELETE_PERMANENT);
+
+        // Single confirmation up front, listing what will be removed. The
+        // count and total are captured before any deletion starts.
+        std::wstring msg = permanent
+            ? (L"Permanently delete " + std::to_wstring(paths.size()) +
+               L" selected items?\n\nThis action cannot be undone!")
+            : (L"Move " + std::to_wstring(paths.size()) +
+               L" selected items to the Recycle Bin?");
+        if (MessageBoxW(m_hwnd, msg.c_str(), L"Confirm Delete",
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+            return;
+
+        int okCount = 0, failCount = 0;
+        for (size_t i = 0; i < paths.size(); ++i) {
+            const std::wstring& path = paths[i];
+            if (!FileUtils::PathExists(path)) { ++failCount; continue; }
+            bool ok = permanent
+                ? FileUtils::PermanentDeleteNoConfirm(m_hwnd, path)
+                : FileUtils::DeleteToRecycleBin(m_hwnd, path);
+            if (ok) ++okCount; else ++failCount;
+        }
+
+        std::wstring status = L"Deleted " + std::to_wstring(okCount) +
+                              L" item(s)";
+        if (failCount > 0)
+            status += L", " + std::to_wstring(failCount) + L" failed/skipped";
+        SetStatusText(0, status);
+        RefreshCurrentDirectory();
+        break;
+    }
+    case IDM_CTX_COPY_PATH: {
+        std::wstring joined;
+        for (size_t i = 0; i < paths.size(); ++i) {
+            if (i) joined += L"\r\n";
+            joined += paths[i];
+        }
+        FileUtils::CopyToClipboard(m_hwnd, joined);
+        SetStatusText(0, std::to_wstring(paths.size()) +
+                         L" paths copied to clipboard");
+        break;
+    }
+    case IDM_CTX_COPY_NAME: {
+        std::wstring joined;
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (i) joined += L"\r\n";
+            joined += names[i];
+        }
+        FileUtils::CopyToClipboard(m_hwnd, joined);
+        SetStatusText(0, std::to_wstring(names.size()) +
+                         L" names copied to clipboard");
+        break;
+    }
+    // Single-target commands keep the anchor-entry semantics.
+    default:
+        ExecuteItemCommand(cmdId, anchorPath, anchorName, anchorIsDir);
+        break;
+    }
 }
 
 void MainWindow::ShowEmptyAreaContextMenu(int x, int y) {

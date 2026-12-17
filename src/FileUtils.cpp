@@ -194,9 +194,6 @@ bool DeleteToRecycleBin(HWND hwnd, const std::wstring& path) {
 }
 
 bool PermanentDelete(HWND hwnd, const std::wstring& path) {
-    if (!PathExists(path))
-        return false;
-
     // Confirm with user
     std::wstring msg = L"Are you sure you want to permanently delete:\n\n"
                        + path +
@@ -205,6 +202,13 @@ bool PermanentDelete(HWND hwnd, const std::wstring& path) {
     int response = MessageBoxW(hwnd, msg.c_str(), L"Confirm Permanent Delete",
                                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
     if (response != IDYES)
+        return false;
+
+    return PermanentDeleteNoConfirm(hwnd, path);
+}
+
+bool PermanentDeleteNoConfirm(HWND hwnd, const std::wstring& path) {
+    if (!PathExists(path))
         return false;
 
     // SHFileOperation with FOF_NORECYCLEBIN for permanent delete

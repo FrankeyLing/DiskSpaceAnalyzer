@@ -7,7 +7,7 @@ set "BUILD_DIR=%PROJECT_ROOT%build"
 set "EXE_NAME=DiskSpaceAnalyzer.exe"
 
 :: Set up VS 2022 environment
-call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
+call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
 if errorlevel 1 (
     echo ERROR: Failed to set up Visual Studio environment.
     echo Make sure Visual Studio 2022 Community with C++ tools is installed.

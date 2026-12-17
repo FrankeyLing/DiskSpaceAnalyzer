@@ -74,6 +74,15 @@ private:
     // different entry by the time the command runs.
     void ExecuteItemCommand(WORD cmdId, const std::wstring& path,
                             const std::wstring& name, bool isDir);
+    // Multi-select variant: whole-selection commands (delete, copy) run
+    // against every entry snapshotted when the menu opened; single-target
+    // commands still act on the anchor entry.
+    void ExecuteItemCommandMulti(WORD cmdId,
+                                 const std::vector<std::wstring>& paths,
+                                 const std::vector<std::wstring>& names,
+                                 const std::wstring& anchorPath,
+                                 const std::wstring& anchorName,
+                                 bool anchorIsDir);
     // Commands that act on the directory being viewed (empty-area menu).
     void ExecuteFolderCommand(WORD cmdId);
     // Current row displaying this path, or -1 if it is no longer listed.
