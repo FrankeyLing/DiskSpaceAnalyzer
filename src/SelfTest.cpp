@@ -340,7 +340,109 @@ void SelfTest::Run(HINSTANCE hInstance, const std::wstring& fixturePath) {
                   L" after=" + std::to_wstring(after));
     }
 
-    // ---- T16: Clean exit ----
-    LogResult(L"T16_CleanExit", true, L"Test suite complete");
+    // ---- T17: Tab lifecycle (new / next / close) ----
+    {
+        HWND tb = GetDlgItem(main, IDC_TAB_BAR);
+        bool ok = (tb != nullptr);
+        int before = -1, afterNew = -1, afterNext = -1, afterClose = -1;
+        if (ok) {
+            before = static_cast<int>(SendMessageW(tb, WM_APP + 20, 0, 0));
+            PostMessageW(main, WM_COMMAND, MAKEWPARAM(IDM_TAB_NEW, 0), 0);
+            for (int i = 0; i < 30; ++i) {
+                MSG msg;
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg); DispatchMessageW(&msg);
+                }
+                Sleep(30);
+            }
+            afterNew = static_cast<int>(SendMessageW(tb, WM_APP + 20, 0, 0));
+            PostMessageW(main, WM_COMMAND, MAKEWPARAM(IDM_TAB_NEXT, 0), 0);
+            for (int i = 0; i < 10; ++i) {
+                MSG msg;
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg); DispatchMessageW(&msg);
+                }
+                Sleep(30);
+            }
+            afterNext = static_cast<int>(SendMessageW(tb, WM_APP + 20, 0, 0));
+            PostMessageW(main, WM_COMMAND, MAKEWPARAM(IDM_TAB_CLOSE, 0), 0);
+            for (int i = 0; i < 10; ++i) {
+                MSG msg;
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg); DispatchMessageW(&msg);
+                }
+                Sleep(30);
+            }
+            afterClose = static_cast<int>(SendMessageW(tb, WM_APP + 20, 0, 0));
+            ok = (before == 1 && afterNew == 2 && afterNext == 2 && afterClose == 1);
+        }
+        LogResult(L"T17_TabLifecycle", ok,
+                  L"before=" + std::to_wstring(before) +
+                  L" new=" + std::to_wstring(afterNew) +
+                  L" next=" + std::to_wstring(afterNext) +
+                  L" close=" + std::to_wstring(afterClose));
+    }
+
+    // ---- T18: Multi-select delete removes every selected file ----
+    {
+        const wchar_t kBS = L'\\';
+        std::wstring delDir = fixturePath + kBS + L"_selftest_multi";
+        CreateDirectoryW(delDir.c_str(), nullptr);
+        for (int i = 0; i < 3; ++i) {
+            std::wstring f = delDir + kBS + L"f" + std::to_wstring(i) + L".tmp";
+            HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, 0, nullptr,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); }
+        }
+        NavigateTo(main, addr, delDir);
+        WaitForTitle(main, delDir, 5000);
+        WaitForItems(lv, 3, 5000);
+        Sleep(400);
+
+        // Select all three rows, then send Delete the same way LVN_KEYDOWN does.
+        LVITEMW it = {};
+        it.stateMask = LVIS_SELECTED;
+        it.state = LVIS_SELECTED;
+        for (int r = 0; r < 3; ++r)
+            SendMessageW(lv, LVM_SETITEMSTATE, (WPARAM)r, (LPARAM)&it);
+        Sleep(100);
+
+        int sel = static_cast<int>(SendMessageW(lv, LVM_GETSELECTEDCOUNT, 0, 0));
+
+        // The ListView only reports LVN_KEYDOWN for a Delete it receives while
+        // focused; posting WM_KEYDOWN from outside tests the dispatch path but
+        // not the control. Send the keyboard shortcut through the same handler
+        // the UI uses (WM_COMMAND is what an accelerator or menu delivers).
+        DWORD t0 = GetTickCount();
+        PostMessageW(main, WM_COMMAND,
+                     MAKEWPARAM(IDM_CTX_DELETE_RECYCLE, 0), 0);
+        for (int i = 0; i < 40; ++i) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg); DispatchMessageW(&msg);
+            }
+            Sleep(60);
+            if (GetTickCount() - t0 > 1200) break;
+        }
+
+        int remaining = 0;
+        WIN32_FIND_DATAW fd;
+        std::wstring pat = delDir + kBS + L"*";
+        HANDLE hFind = FindFirstFileW(pat.c_str(), &fd);
+        if (hFind != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) ++remaining;
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
+        }
+        bool ok = (sel == 3 && remaining == 0);
+        LogResult(L"T18_MultiSelectDelete", ok,
+                  L"selected=" + std::to_wstring(sel) +
+                  L" remaining=" + std::to_wstring(remaining));
+        RemoveDirectoryW(delDir.c_str());
+    }
+
+    // ---- T19: Clean exit ----
+    LogResult(L"T19_CleanExit", true, L"Test suite complete");
     EndTest(g_failed);
 }

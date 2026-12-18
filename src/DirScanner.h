@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -27,8 +27,8 @@ struct ScanItem {
 };
 
 // A complete scan of one directory. Fully self-contained. Workers hold a
-// shared_ptr, so a session outlives navigation/cancel — no detached thread
-// ever touches DirScanner members or freed memory.
+// shared_ptr, so a session outlives navigation/tab close — no detached thread
+// ever touches a freed tab or window.
 struct ScanSession {
     std::wstring rootPath;
     HWND hwndNotify = nullptr;
@@ -56,41 +56,32 @@ struct ScanSession {
     }
 };
 
-// Scanner: runs one ScanSession at a time, never blocks the UI thread.
+// Starts directory scans. Multiple sessions may run concurrently (one per
+// tab); each session is independent and self-cancelling.
 class DirScanner {
 public:
-    DirScanner();
-    ~DirScanner();
+    DirScanner() = default;
+    ~DirScanner() = default;
 
-    // Start a new scan (non-blocking). Cancels previous session; its workers
-    // self-terminate. Returns the new session.
+    // Start a new scan (non-blocking). Does NOT cancel any other session.
     std::shared_ptr<ScanSession> StartScan(const std::wstring& directory, HWND hwndNotify);
 
-    // Cancel current session (non-blocking).
-    void CancelCurrent();
+    // Ask a session's workers to stop (non-blocking).
+    static void Cancel(const std::shared_ptr<ScanSession>& session);
 
-    // Wait for every worker to exit. Called ONLY from destructor.
-    void JoinAll();
-
-    // Current session (may be null). Thread-safe.
-    std::shared_ptr<ScanSession> Current() const;
+    // Wait for every worker thread (process-wide) to exit.
+    static void JoinAll();
 
 private:
-    static void WorkerThreadProc(std::shared_ptr<ScanSession> session, DirScanner* self);
+    static void WorkerThreadProc(std::shared_ptr<ScanSession> session);
     static uint64_t ComputeDirectorySize(const std::wstring& rootPath,
                                           std::atomic<bool>& cancelled);
     static bool IsSystemProtected(const std::wstring& name);
     static void EnumerateChildren(const std::wstring& directory, ScanSession& session);
 
-    void ThreadStarted();
-    void ThreadFinished();
+    static void ThreadStarted();
+    static void ThreadFinished();
 
-    std::shared_ptr<ScanSession> m_current;
-    mutable std::mutex m_currentMutex;
-
-    std::mutex m_trackMutex;
-    std::condition_variable m_trackCv;
-    int m_liveThreads = 0;
-
-    std::atomic<uint64_t> m_nextGeneration{ 0 };
+    // Process-wide so tab A's generation can never collide with tab B's.
+    static std::atomic<uint64_t> s_nextGeneration;
 };

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -10,7 +10,22 @@
 
 #include "DirScanner.h"
 #include "FileUtils.h"
+#include "TabBar.h"
 #include "resource.h"
+
+// One "tab" is a complete view state: directory, running scan, row mapping,
+// sort order. Only the active tab owns the shared ListView/address bar; the
+// inactive tabs keep their session alive so their scans keep running while
+// detached (switch back and the progress is already there).
+struct TabState {
+    std::wstring currentPath;
+    std::shared_ptr<ScanSession> session;
+    uint64_t currentGen = 0;
+    bool isScanning = false;
+    uint64_t fileBytes = 0;
+    int sortColumn = COL_SIZE;
+    bool sortAscending = false;
+};
 
 class MainWindow {
 public:
@@ -34,6 +49,8 @@ private:
     LRESULT OnContextMenu(HWND hwndTarget, int x, int y);
     LRESULT OnCommand(WORD id, WORD code, HWND hwndCtrl);
     LRESULT OnTimer(WPARAM timerId);
+    LRESULT OnGetMinMaxInfo(LPARAM lp);
+    LRESULT OnMouseWheel(WPARAM wp, LPARAM lp);
 
     // Scan notifications (session-based, generation-checked)
     LRESULT OnScanItemReady(WPARAM wp, LPARAM lp);
@@ -43,8 +60,22 @@ private:
     void CreateAddressBar();
     void CreateListView();
     void CreateStatusBar();
+    void CreateTabBar();
     void LayoutControls(int width, int height);
     int MeasureButtonWidth(const std::wstring& text);
+
+    // Tabs (active tab delegates to the historical single-view API)
+    void NewTab(const std::wstring& path);
+    void CloseTab(int index);
+    void SelectTab(int index);
+    void SelectNextTab(int delta);
+    void CloseOtherTabs(int keepIndex);
+    void ApplyTabToControls();
+    void RefreshTabBar();
+    void UpdateWindowTitle();
+    TabState& ActiveTab();
+    bool HasActiveTab() const;
+    int TabIndexForSessionGeneration(uint64_t generation) const;
 
     // Navigation
     void NavigateTo(const std::wstring& path);
@@ -53,13 +84,13 @@ private:
 
     // Scan / list management
     void StartScan(const std::wstring& directory);
-    void PopulateListView();
     void UpdateListViewItem(size_t itemIndex);
     void ClearListView();
 
     // Row <-> data index mapping (ListView rows reorder on sort)
     int DataIndexFromRow(int row) const;         // via item lParam
     const ScanItem* ItemFromRow(int row) const;  // null if invalid
+    std::vector<const ScanItem*> SelectedItems() const;
 
     // Sorting (manual, not listview-callback)
     void SortItems(int column, bool ascending);
@@ -67,22 +98,22 @@ private:
     // Context menus
     void ShowItemContextMenu(int x, int y, int row);
     void ShowEmptyAreaContextMenu(int x, int y);
+    void ShowTabContextMenu(int tabIndex, POINT screenPt);
 
-    // Commands run against an entry captured when its menu opened. They take
-    // the path rather than a row index: while the menu is modal a background
+    // Snapshot of everything the menu acts on, captured before the modal
+    // TrackPopupMenu loop: the list may re-sort while the menu is open.
+    struct CapturedEntry {
+        std::wstring path;
+        std::wstring name;
+        bool isDirectory = false;
+    };
+    std::vector<CapturedEntry> CaptureSelection(int row);
+
+    // Commands run against entries captured when the menu opened. They take
+    // paths rather than row indices: while the menu is modal a background
     // scan can finish and re-sort the list, so a row index would address a
     // different entry by the time the command runs.
-    void ExecuteItemCommand(WORD cmdId, const std::wstring& path,
-                            const std::wstring& name, bool isDir);
-    // Multi-select variant: whole-selection commands (delete, copy) run
-    // against every entry snapshotted when the menu opened; single-target
-    // commands still act on the anchor entry.
-    void ExecuteItemCommandMulti(WORD cmdId,
-                                 const std::vector<std::wstring>& paths,
-                                 const std::vector<std::wstring>& names,
-                                 const std::wstring& anchorPath,
-                                 const std::wstring& anchorName,
-                                 bool anchorIsDir);
+    void ExecuteItemCommand(WORD cmdId, const std::vector<CapturedEntry>& targets);
     // Commands that act on the directory being viewed (empty-area menu).
     void ExecuteFolderCommand(WORD cmdId);
     // Current row displaying this path, or -1 if it is no longer listed.
@@ -97,6 +128,7 @@ private:
     // Window handles
     HINSTANCE m_hInstance;
     HWND m_hwnd = nullptr;
+    HWND m_hwndTabBar = nullptr;
     HWND m_hwndAddressBar = nullptr;
     HWND m_hwndGoBtn = nullptr;
     HWND m_hwndBrowseBtn = nullptr;
@@ -106,19 +138,11 @@ private:
     HWND m_hwndStatusBar = nullptr;
 
     // Data
-    std::wstring m_currentPath;
     std::wstring m_initialPath;  // from the command line, may be empty
-    DirScanner m_scanner;
-    std::shared_ptr<ScanSession> m_session;  // current scan session (UI snapshot)
-    uint64_t m_currentGen = 0;
-
-    // Sorting
-    int m_sortColumn = COL_SIZE;
-    bool m_sortAscending = false;  // size desc by default
-
-    // Scan state
-    bool m_isScanning = false;
-    uint64_t m_fileBytes = 0;  // sum of file sizes (files complete immediately)
+    std::vector<std::unique_ptr<TabState>> m_tabs;
+    int m_activeTab = -1;
+    std::unique_ptr<TabBar> m_tabBar;
+    DirScanner m_scanner;  // only used to launch sessions; state lives per tab
 
     // Context-menu reentry guard. A single physical right-click on the
     // ListView produces two WM_CONTEXTMENU messages: one from the control and
@@ -133,6 +157,8 @@ private:
 
     // Fonts
     HFONT m_hFont = nullptr;
+    HACCEL m_hAccel = nullptr;
+    bool m_inDestroy = false;
 
     static const wchar_t* CLASS_NAME;
 };

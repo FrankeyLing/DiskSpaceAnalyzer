@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -41,17 +41,24 @@ bool LaunchNewInstance(const std::wstring& directory);
 // Returns true on success.
 bool DeleteToRecycleBin(HWND hwnd, const std::wstring& path);
 
+// Delete several files/folders to the Recycle Bin in one shell operation.
+// Entries that no longer exist are skipped. Returns the number deleted.
+int DeleteManyToRecycleBin(HWND hwnd, const std::vector<std::wstring>& paths);
+
 // Permanently delete file/folder (bypasses Recycle Bin, no undo).
-// Asks the user for confirmation first. Returns true on success.
+// Returns true on success.
 bool PermanentDelete(HWND hwnd, const std::wstring& path);
 
-// Permanently delete without any confirmation prompt. Used by multi-select
-// batch deletion, which confirms the whole batch once before starting.
-// Returns true on success.
-bool PermanentDeleteNoConfirm(HWND hwnd, const std::wstring& path);
+// Permanently delete several files/folders after ONE confirmation dialog.
+// Returns the number deleted.
+int PermanentDeleteMany(HWND hwnd, const std::vector<std::wstring>& paths);
 
 // Show the Windows Properties dialog for a file/folder.
 void ShowProperties(HWND hwnd, const std::wstring& path);
+
+// Show the shell's multi-item Properties sheet for several paths (falls back
+// to opening each item's own dialog if the shell sheet is unavailable).
+void ShowPropertiesMany(HWND hwnd, const std::vector<std::wstring>& paths);
 
 // Copy text to clipboard.
 void CopyToClipboard(HWND hwnd, const std::wstring& text);

@@ -34,6 +34,9 @@ if errorlevel 1 goto :error
 cl.exe %CFLAGS% "%SRC_DIR%\MainWindow.cpp" /FoMainWindow.obj
 if errorlevel 1 goto :error
 
+cl.exe %CFLAGS% "%SRC_DIR%\TabBar.cpp" /FoTabBar.obj
+if errorlevel 1 goto :error
+
 cl.exe %CFLAGS% "%SRC_DIR%\DirScanner.cpp" /FoDirScanner.obj
 if errorlevel 1 goto :error
 
@@ -49,7 +52,7 @@ echo Linking...
 set "LDFLAGS=/nologo /MACHINE:X64 /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF"
 set "LIBS=user32.lib gdi32.lib comctl32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib uuid.lib advapi32.lib kernel32.lib"
 
-link.exe %LDFLAGS% /OUT:"%EXE_NAME%" main.obj MainWindow.obj DirScanner.obj FileUtils.obj SelfTest.obj %LIBS%
+link.exe %LDFLAGS% /OUT:"%EXE_NAME%" main.obj MainWindow.obj DirScanner.obj FileUtils.obj SelfTest.obj TabBar.obj %LIBS%
 if errorlevel 1 goto :error
 
 popd

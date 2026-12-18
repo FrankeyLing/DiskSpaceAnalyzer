@@ -11,12 +11,29 @@ const wchar_t* MainWindow::CLASS_NAME = L"DiskSpaceAnalyzerMainWindow";
 #define WM_SCAN_ITEM    (WM_APP + 1)
 #define WM_SCAN_DONE    (WM_APP + 2)
 
+namespace {
+
+std::wstring TabTitleFor(const std::wstring& path) {
+    if (path.empty()) return L"New Tab";
+    // Drive root: keep as-is ("C:\").
+    if (path.size() <= 3 && path.find(L':') != std::wstring::npos) return path;
+    std::wstring clean = path;
+    while (clean.size() > 3 && clean.back() == L'\\') clean.pop_back();
+    size_t pos = clean.find_last_of(L'\\');
+    if (pos != std::wstring::npos && pos + 1 < clean.size())
+        return clean.substr(pos + 1);
+    return clean;
+}
+
+} // namespace
+
 MainWindow::MainWindow(HINSTANCE hInstance, const std::wstring& initialPath)
     : m_hInstance(hInstance), m_initialPath(initialPath) {}
 
 MainWindow::~MainWindow() {
     // Ensure all worker threads are joined before destruction completes.
-    m_scanner.JoinAll();
+    DirScanner::JoinAll();
+    if (m_hAccel) DestroyAcceleratorTable(m_hAccel);
     if (m_hFont) DeleteObject(m_hFont);
 }
 
@@ -50,8 +67,10 @@ bool MainWindow::Create(int nCmdShow) {
 int MainWindow::Run() {
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        if (!m_hAccel || !TranslateAcceleratorW(m_hwnd, m_hAccel, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
     return static_cast<int>(msg.wParam);
 }
@@ -83,14 +102,28 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:         return OnTimer(wp);
     case WM_SCAN_ITEM:     return OnScanItemReady(wp, lp);
     case WM_SCAN_DONE:     return OnScanComplete(wp, lp);
-    case WM_GETMINMAXINFO: {
-        MINMAXINFO* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-        mmi->ptMinTrackSize.x = MIN_WIDTH;
-        mmi->ptMinTrackSize.y = MIN_HEIGHT;
-        return 0;
-    }
+    case WM_GETMINMAXINFO: return OnGetMinMaxInfo(lp);
+    case WM_MOUSEWHEEL:    return OnMouseWheel(wp, lp);
     }
     return DefWindowProcW(m_hwnd, msg, wp, lp);
+}
+
+LRESULT MainWindow::OnGetMinMaxInfo(LPARAM lp) {
+    MINMAXINFO* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+    mmi->ptMinTrackSize.x = MIN_WIDTH;
+    mmi->ptMinTrackSize.y = MIN_HEIGHT;
+    return 0;
+}
+
+LRESULT MainWindow::OnMouseWheel(WPARAM wp, LPARAM lp) {
+    // Ctrl+wheel switches tabs, matching browser/editor conventions.
+    if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
+        int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (delta > 0) SelectNextTab(-1);
+        else if (delta < 0) SelectNextTab(1);
+        return 0;
+    }
+    return DefWindowProcW(m_hwnd, WM_MOUSEWHEEL, wp, lp);
 }
 
 // ===================== lifecycle =====================
@@ -101,9 +134,29 @@ LRESULT MainWindow::OnCreate() {
     SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
     m_hFont = CreateFontIndirectW(&ncm.lfMessageFont);
 
+    CreateTabBar();
     CreateAddressBar();
     CreateListView();
     CreateStatusBar();
+
+    // Global shortcuts: work regardless of which child has focus.
+    ACCEL accels[] = {
+        { FVIRTKEY | FCONTROL,          'T',      IDM_TAB_NEW },
+        { FVIRTKEY | FCONTROL,          'W',      IDM_TAB_CLOSE },
+        { FVIRTKEY | FCONTROL,          VK_TAB,   IDM_TAB_NEXT },
+        { FVIRTKEY | FCONTROL | FSHIFT, VK_TAB,   IDM_TAB_PREV },
+        { FVIRTKEY,                     VK_F5,    IDM_VIEW_REFRESH },
+        { FVIRTKEY | FCONTROL,          '1',      IDM_TAB_SELECT_BASE + 0 },
+        { FVIRTKEY | FCONTROL,          '2',      IDM_TAB_SELECT_BASE + 1 },
+        { FVIRTKEY | FCONTROL,          '3',      IDM_TAB_SELECT_BASE + 2 },
+        { FVIRTKEY | FCONTROL,          '4',      IDM_TAB_SELECT_BASE + 3 },
+        { FVIRTKEY | FCONTROL,          '5',      IDM_TAB_SELECT_BASE + 4 },
+        { FVIRTKEY | FCONTROL,          '6',      IDM_TAB_SELECT_BASE + 5 },
+        { FVIRTKEY | FCONTROL,          '7',      IDM_TAB_SELECT_BASE + 6 },
+        { FVIRTKEY | FCONTROL,          '8',      IDM_TAB_SELECT_BASE + 7 },
+        { FVIRTKEY | FCONTROL,          '9',      IDM_TAB_SELECT_BASE + 8 },
+    };
+    m_hAccel = CreateAcceleratorTableW(accels, static_cast<int>(sizeof(accels) / sizeof(accels[0])));
 
     // Start at the directory given on the command line when it exists.
     // Otherwise fall back to the root of the drive the executable lives on,
@@ -124,16 +177,20 @@ LRESULT MainWindow::OnCreate() {
             startPath = FileUtils::PathExists(L"D:\\") ? L"D:\\" : L"C:\\";
         }
     }
-    NavigateTo(startPath);
+    NewTab(startPath);
     SetFocus(m_hwndListView);
     return 0;
 }
 
 LRESULT MainWindow::OnDestroy() {
-    // Stop accepting updates and tear down scanner (joins all threads).
-    if (m_session) m_session->cancelled.store(true);
-    m_session.reset();
-    m_scanner.JoinAll();
+    // Stop accepting updates and tear down every tab's scanner session.
+    m_inDestroy = true;
+    for (auto& t : m_tabs) {
+        if (t && t->session) t->session->cancelled.store(true);
+    }
+    m_tabs.clear();
+    m_activeTab = -1;
+    DirScanner::JoinAll();
     KillTimer(m_hwnd, IDT_STATUSBAR_UPDATE);
     PostQuitMessage(0);
     return 0;
@@ -147,16 +204,186 @@ LRESULT MainWindow::OnSize(int width, int height) {
 LRESULT MainWindow::OnTimer(WPARAM timerId) {
     if (timerId == IDT_STATUSBAR_UPDATE) {
         UpdateStatusBar();
-        // Idle fallback: if session finished but completion message was dropped
-        if (m_isScanning && m_session && m_session->scanDone.load()) {
-            m_isScanning = false;
-            KillTimer(m_hwnd, IDT_STATUSBAR_UPDATE);
-            SortItems(m_sortColumn, m_sortAscending);
-            UpdateStatusBar();
-            SetStatusText(0, L"Scan complete");
+        // Idle fallback: if the active tab finished but the completion
+        // message was dropped.
+        if (HasActiveTab()) {
+            TabState& t = ActiveTab();
+            if (t.isScanning && t.session && t.session->scanDone.load()) {
+                t.isScanning = false;
+                KillTimer(m_hwnd, IDT_STATUSBAR_UPDATE);
+                SortItems(t.sortColumn, t.sortAscending);
+                UpdateStatusBar();
+                SetStatusText(0, L"Scan complete");
+            }
         }
     }
     return 0;
+}
+
+// ===================== tabs =====================
+
+TabState& MainWindow::ActiveTab() {
+    return *m_tabs[m_activeTab];
+}
+
+bool MainWindow::HasActiveTab() const {
+    return m_activeTab >= 0 && m_activeTab < static_cast<int>(m_tabs.size());
+}
+
+int MainWindow::TabIndexForSessionGeneration(uint64_t generation) const {
+    for (size_t i = 0; i < m_tabs.size(); ++i) {
+        if (m_tabs[i] && m_tabs[i]->currentGen == generation)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void MainWindow::CreateTabBar() {
+    m_tabBar = std::make_unique<TabBar>();
+    if (!m_tabBar->Create(m_hwnd, m_hInstance, IDC_TAB_BAR)) {
+        m_tabBar.reset();
+        return;
+    }
+    m_hwndTabBar = m_tabBar->GetHwnd();
+    if (m_hFont) m_tabBar->SetFont(m_hFont);
+
+    m_tabBar->OnSelect = [this](int index) {
+        SelectTab(index);
+        SetFocus(m_hwndListView);
+    };
+    m_tabBar->OnClose = [this](int index) {
+        CloseTab(index);
+    };
+    m_tabBar->OnNew = [this]() {
+        NewTab(L"");
+        SetFocus(m_hwndAddressBar);
+    };
+    m_tabBar->OnContextMenu = [this](int index, POINT pt) {
+        ShowTabContextMenu(index, pt);
+    };
+}
+
+void MainWindow::NewTab(const std::wstring& path) {
+    // An empty path means "same folder as the current tab" (Explorer's
+    // Ctrl+N behavior). That avoids dead blank tabs: every tab always points
+    // at a real directory and starts its scan immediately.
+    std::wstring startPath = path;
+    if (startPath.empty() && HasActiveTab() && !ActiveTab().currentPath.empty())
+        startPath = ActiveTab().currentPath;
+
+    auto tab = std::make_unique<TabState>();
+    m_tabs.push_back(std::move(tab));
+    m_activeTab = static_cast<int>(m_tabs.size()) - 1;
+
+    if (!startPath.empty()) {
+        NavigateTo(startPath);
+    } else {
+        ApplyTabToControls();
+        RefreshTabBar();
+        UpdateWindowTitle();
+        UpdateStatusBar();
+    }
+    RefreshTabBar();
+}
+
+void MainWindow::CloseTab(int index) {
+    if (index < 0 || index >= static_cast<int>(m_tabs.size())) return;
+    if (m_inDestroy) return;
+
+    DirScanner::Cancel(m_tabs[index]->session);
+    bool wasActive = (index == m_activeTab);
+    m_tabs.erase(m_tabs.begin() + index);
+
+    if (m_tabs.empty()) {
+        m_activeTab = -1;
+        RefreshTabBar();
+        // Closing the last tab closes the window (Explorer behavior).
+        PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+        return;
+    }
+
+    if (wasActive) {
+        int next = index;
+        if (next >= static_cast<int>(m_tabs.size()))
+            next = static_cast<int>(m_tabs.size()) - 1;
+        m_activeTab = next;
+        ApplyTabToControls();
+    } else if (m_activeTab > index) {
+        --m_activeTab;
+    }
+    RefreshTabBar();
+}
+
+void MainWindow::SelectTab(int index) {
+    if (index < 0 || index >= static_cast<int>(m_tabs.size())) return;
+    if (index == m_activeTab) {
+        RefreshTabBar();
+        return;
+    }
+    m_activeTab = index;
+    ApplyTabToControls();
+    RefreshTabBar();
+}
+
+void MainWindow::SelectNextTab(int delta) {
+    const int n = static_cast<int>(m_tabs.size());
+    if (n < 2) return;
+    int idx = (m_activeTab + delta) % n;
+    if (idx < 0) idx += n;
+    SelectTab(idx);
+}
+
+void MainWindow::CloseOtherTabs(int keepIndex) {
+    if (keepIndex < 0 || keepIndex >= static_cast<int>(m_tabs.size())) return;
+    for (int i = 0; i < static_cast<int>(m_tabs.size()); ++i) {
+        if (i != keepIndex) DirScanner::Cancel(m_tabs[i]->session);
+    }
+    auto keep = std::move(m_tabs[keepIndex]);
+    m_tabs.clear();
+    m_tabs.push_back(std::move(keep));
+    m_activeTab = 0;
+    ApplyTabToControls();
+    RefreshTabBar();
+}
+
+void MainWindow::ApplyTabToControls() {
+    if (!HasActiveTab()) return;
+    TabState& t = ActiveTab();
+
+    SetWindowTextW(m_hwndAddressBar, t.currentPath.c_str());
+    ClearListView();
+    SortItems(t.sortColumn, t.sortAscending);
+    UpdateWindowTitle();
+
+    if (t.isScanning) {
+        SetTimer(m_hwnd, IDT_STATUSBAR_UPDATE, STATUS_UPDATE_INTERVAL_MS, nullptr);
+    } else {
+        KillTimer(m_hwnd, IDT_STATUSBAR_UPDATE);
+    }
+    UpdateStatusBar();
+}
+
+void MainWindow::RefreshTabBar() {
+    if (!m_tabBar) return;
+    std::vector<TabBar::Tab> tabs;
+    tabs.reserve(m_tabs.size());
+    for (const auto& t : m_tabs) {
+        TabBar::Tab tab;
+        tab.title = TabTitleFor(t->currentPath);
+        tab.path = t->currentPath;
+        tabs.push_back(std::move(tab));
+    }
+    m_tabBar->SetTabs(tabs, m_activeTab);
+}
+
+void MainWindow::UpdateWindowTitle() {
+    std::wstring title;
+    if (HasActiveTab() && !ActiveTab().currentPath.empty()) {
+        title = ActiveTab().currentPath + L" - " + APP_TITLE;
+    } else {
+        title = std::wstring(L"New Tab - ") + APP_TITLE;
+    }
+    SetWindowTextW(m_hwnd, title.c_str());
 }
 
 // ===================== UI creation =====================
@@ -266,6 +493,11 @@ void MainWindow::CreateStatusBar() {
 void MainWindow::LayoutControls(int width, int height) {
     if (width <= 0 || height <= 0) return;
 
+    if (m_hwndTabBar) {
+        SetWindowPos(m_hwndTabBar, nullptr, 0, 0, width, TAB_BAR_HEIGHT,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
     RECT sbRect;
     GetWindowRect(m_hwndStatusBar, &sbRect);
     int sbHeight = sbRect.bottom - sbRect.top;
@@ -274,7 +506,7 @@ void MainWindow::LayoutControls(int width, int height) {
     SendMessageW(m_hwndStatusBar, SB_SETPARTS, 4, reinterpret_cast<LPARAM>(sw));
     SetWindowPos(m_hwndStatusBar, nullptr, 0, height - sbHeight, width, sbHeight, SWP_NOZORDER);
 
-    int barY = 4, barH = ADDRESS_BAR_HEIGHT, marginX = 8, spacing = 5;
+    int barY = TAB_BAR_HEIGHT + 6, barH = ADDRESS_BAR_HEIGHT, marginX = 8, spacing = 5;
     int rightX = width - marginX;
 
     int rw = MeasureButtonWidth(L"Refresh");
@@ -303,68 +535,77 @@ void MainWindow::LayoutControls(int width, int height) {
 // ===================== navigation =====================
 
 void MainWindow::NavigateTo(const std::wstring& path) {
+    if (m_inDestroy || !HasActiveTab()) return;
     std::wstring p = FileUtils::NormalizePath(path);
     if (p.empty()) return;
 
+    TabState& t = ActiveTab();
     if (!FileUtils::PathExists(p) || !FileUtils::IsDirectory(p)) {
         MessageBoxW(m_hwnd, (L"The path does not exist or is not a folder:\n" + p).c_str(),
                      L"Invalid Path", MB_OK | MB_ICONWARNING);
-        if (!m_currentPath.empty())
-            SetWindowTextW(m_hwndAddressBar, m_currentPath.c_str());
+        if (!t.currentPath.empty())
+            SetWindowTextW(m_hwndAddressBar, t.currentPath.c_str());
+        else
+            SetWindowTextW(m_hwndAddressBar, L"");
         return;
     }
 
-    m_currentPath = p;
-    SetWindowTextW(m_hwndAddressBar, m_currentPath.c_str());
-    SetWindowTextW(m_hwnd, (m_currentPath + L" - " + APP_TITLE).c_str());
-    StartScan(m_currentPath);
+    t.currentPath = p;
+    if (m_activeTab >= 0) {
+        SetWindowTextW(m_hwndAddressBar, t.currentPath.c_str());
+        UpdateWindowTitle();
+        StartScan(t.currentPath);
+        RefreshTabBar();
+    }
 }
 
 void MainWindow::NavigateUp() {
-    if (m_currentPath.empty()) return;
-    std::wstring parent = FileUtils::GetParentPath(m_currentPath);
-    if (!parent.empty() && parent != m_currentPath)
+    if (!HasActiveTab()) return;
+    TabState& t = ActiveTab();
+    if (t.currentPath.empty()) return;
+    std::wstring parent = FileUtils::GetParentPath(t.currentPath);
+    if (!parent.empty() && parent != t.currentPath)
         NavigateTo(parent);
 }
 
 void MainWindow::RefreshCurrentDirectory() {
-    if (!m_currentPath.empty()) NavigateTo(m_currentPath);
+    if (!HasActiveTab()) return;
+    TabState& t = ActiveTab();
+    if (!t.currentPath.empty()) NavigateTo(t.currentPath);
 }
 
 // ===================== scanning / list =====================
 
 void MainWindow::StartScan(const std::wstring& directory) {
-    // Non-blocking: old session's workers self-terminate.
-    m_scanner.CancelCurrent();
-    ClearListView();
-    m_typeCache.clear();
-    m_fileBytes = 0;
+    if (!HasActiveTab()) return;
+    TabState& t = ActiveTab();
 
-    m_session = m_scanner.StartScan(directory, m_hwnd);
-    m_currentGen = m_session ? m_session->generation.load() : 0;
-    m_isScanning = true;
+    // Non-blocking: the tab's previous session workers self-terminate.
+    DirScanner::Cancel(t.session);
+    ClearListView();
+    t.fileBytes = 0;
+
+    t.session = m_scanner.StartScan(directory, m_hwnd);
+    t.currentGen = t.session ? t.session->generation.load() : 0;
+    t.isScanning = true;
 
     SetStatusText(0, L"Scanning...");
-    // Compute file bytes and populate / sort
-    m_fileBytes = 0;
-    if (m_session) {
-        for (const auto& it : m_session->items)
-            if (!it.isDirectory) m_fileBytes += it.size;
+    // Compute file bytes (files complete immediately)
+    if (t.session) {
+        for (const auto& it : t.session->items)
+            if (!it.isDirectory) t.fileBytes += it.size;
     }
-    SortItems(m_sortColumn, m_sortAscending);
+    SortItems(t.sortColumn, t.sortAscending);
     UpdateStatusBar();
 
     SetTimer(m_hwnd, IDT_STATUSBAR_UPDATE, STATUS_UPDATE_INTERVAL_MS, nullptr);
 }
 
-void MainWindow::PopulateListView() {
-    // Sorting already populates; just call with defaults.
-    SortItems(m_sortColumn, m_sortAscending);
-}
-
 void MainWindow::UpdateListViewItem(size_t itemIndex) {
-    if (!m_session || itemIndex >= m_session->items.size()) return;
-    const ScanItem& item = m_session->items[itemIndex];
+    if (!HasActiveTab()) return;
+    TabState& t = ActiveTab();
+    if (!t.session || itemIndex >= t.session->items.size()) return;
+    const ScanItem& item = t.session->items[itemIndex];
 
     // Find the ListView ROW that displays this data index (lParam).
     LVFINDINFOW fi = {};
@@ -417,26 +658,40 @@ int MainWindow::DataIndexFromRow(int row) const {
 }
 
 const ScanItem* MainWindow::ItemFromRow(int row) const {
+    if (!HasActiveTab()) return nullptr;
     int di = DataIndexFromRow(row);
-    if (di < 0 || !m_session) return nullptr;
-    if (di >= static_cast<int>(m_session->items.size())) return nullptr;
-    return &m_session->items[di];
+    const TabState& t = *m_tabs[m_activeTab];
+    if (di < 0 || !t.session) return nullptr;
+    if (di >= static_cast<int>(t.session->items.size())) return nullptr;
+    return &t.session->items[di];
 }
 
 int MainWindow::GetSelectedRow() {
     return ListView_GetNextItem(m_hwndListView, -1, LVNI_SELECTED);
 }
 
+std::vector<const ScanItem*> MainWindow::SelectedItems() const {
+    std::vector<const ScanItem*> out;
+    int row = -1;
+    while ((row = ListView_GetNextItem(m_hwndListView, row, LVNI_SELECTED)) >= 0) {
+        const ScanItem* item = ItemFromRow(row);
+        if (item) out.push_back(item);
+    }
+    return out;
+}
+
 // ===================== sorting (manual — no ListView callback) =====================
 
 void MainWindow::SortItems(int column, bool ascending) {
-    m_sortColumn = column;
-    m_sortAscending = ascending;
-    if (!m_session) return;
-
-    const auto& items = m_session->items;
-    const size_t n = items.size();
     ClearListView();
+    if (!HasActiveTab()) return;
+    TabState& t = ActiveTab();
+    t.sortColumn = column;
+    t.sortAscending = ascending;
+    if (!t.session) return;
+
+    const auto& items = t.session->items;
+    const size_t n = items.size();
     if (n == 0) return;
 
     // Build row→item mapping, sort with std::sort
@@ -535,10 +790,13 @@ LRESULT MainWindow::OnNotify(NMHDR* pnmh) {
     }
     case LVN_COLUMNCLICK: {
         NMLISTVIEW* nmlv = reinterpret_cast<NMLISTVIEW*>(pnmh);
+        if (!HasActiveTab()) return 0;
+        TabState& t = ActiveTab();
         int col = nmlv->iSubItem;
-        if (col == m_sortColumn) m_sortAscending = !m_sortAscending;
-        else { m_sortColumn = col; m_sortAscending = (col == COL_NAME); }
-        SortItems(m_sortColumn, m_sortAscending);
+        bool asc;
+        if (col == t.sortColumn) asc = !t.sortAscending;
+        else asc = (col == COL_NAME);
+        SortItems(col, asc);
         return 0;
     }
     case LVN_KEYDOWN: {
@@ -546,11 +804,11 @@ LRESULT MainWindow::OnNotify(NMHDR* pnmh) {
         int row = GetSelectedRow();
         if (pnkd->wVKey == VK_DELETE) {
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            const ScanItem* item = (row >= 0) ? ItemFromRow(row) : nullptr;
-            if (item)
+            std::vector<CapturedEntry> targets = CaptureSelection(row);
+            if (!targets.empty())
                 ExecuteItemCommand(shift ? IDM_CTX_DELETE_PERMANENT
                                          : IDM_CTX_DELETE_RECYCLE,
-                                   item->fullPath, item->name, item->isDirectory);
+                                   targets);
         } else if (pnkd->wVKey == VK_BACK) {
             NavigateUp();
         } else if (pnkd->wVKey == VK_F5) {
@@ -629,15 +887,15 @@ LRESULT MainWindow::OnContextMenu(HWND hwndTarget, int x, int y) {
     int row = ListView_HitTest(m_hwndListView, &hti);
 
     if (row >= 0 && (hti.flags & LVHT_ONITEM)) {
-        // Multi-select support: if the right-clicked row is part of the
-        // current selection, keep the whole selection (Explorer behavior).
-        // Only a right-click on an unselected row collapses the selection
-        // to that row. Never clear LVIS_FOCUSED: the focused row stays the
-        // anchor for single-target commands.
+        // Right-clicking an unselected row collapses the selection to that
+        // row; right-clicking inside an existing selection keeps it, so the
+        // menu commands act on every selected entry.
         if (!(ListView_GetItemState(m_hwndListView, row, LVIS_SELECTED) & LVIS_SELECTED)) {
+            ListView_SetItemState(m_hwndListView, -1, 0,
+                                  LVIS_SELECTED | LVIS_FOCUSED);
             ListView_SetItemState(m_hwndListView, row,
-                                   LVIS_SELECTED | LVIS_FOCUSED,
-                                   LVIS_SELECTED | LVIS_FOCUSED);
+                                  LVIS_SELECTED | LVIS_FOCUSED,
+                                  LVIS_SELECTED | LVIS_FOCUSED);
         }
         ShowItemContextMenu(x, y, row);
     } else {
@@ -646,68 +904,63 @@ LRESULT MainWindow::OnContextMenu(HWND hwndTarget, int x, int y) {
     return 0;
 }
 
-void MainWindow::ShowItemContextMenu(int x, int y, int row) {
-    const ScanItem* item = ItemFromRow(row);
-    if (!item) return;
+std::vector<MainWindow::CapturedEntry> MainWindow::CaptureSelection(int row) {
+    std::vector<CapturedEntry> out;
+    for (const ScanItem* item : SelectedItems()) {
+        out.push_back({ item->fullPath, item->name, item->isDirectory });
+    }
+    if (out.empty() && row >= 0) {
+        const ScanItem* item = ItemFromRow(row);
+        if (item) out.push_back({ item->fullPath, item->name, item->isDirectory });
+    }
+    return out;
+}
 
-    // Capture the entries' identity before showing the menu. TrackPopupMenu
+void MainWindow::ShowItemContextMenu(int x, int y, int row) {
+    std::vector<CapturedEntry> targets = CaptureSelection(row);
+    if (targets.empty()) return;
+
+    // Capture the entry identities before showing the menu. TrackPopupMenu
     // runs a modal loop, and during it a background scan may finish and
     // re-sort the list, so `row` can point at a different entry by the time
-    // the user picks a command. Names, paths and the file/dir flag are copied
+    // the user picks a command. Names, paths and the file/dir flags are copied
     // out now and never re-read from the list.
-    const std::wstring targetPath = item->fullPath;
-    const std::wstring targetName = item->name;
-    const bool targetIsDir = item->isDirectory;
-
-    // Multi-select: snapshot every selected row's entry. Mutating commands
-    // that act on the whole selection (delete) use this list; single-target
-    // commands (open, rename, properties) still use the anchor entry.
-    std::vector<std::wstring> selPaths;
-    std::vector<std::wstring> selNames;
-    {
-        int sel = -1;
-        while ((sel = ListView_GetNextItem(m_hwndListView, sel, LVNI_SELECTED)) != -1) {
-            const ScanItem* si = ItemFromRow(sel);
-            if (si) {
-                selPaths.push_back(si->fullPath);
-                selNames.push_back(si->name);
-            }
-        }
+    bool anyDir = false;
+    bool allDir = true;
+    for (const auto& t : targets) {
+        anyDir = anyDir || t.isDirectory;
+        allDir = allDir && t.isDirectory;
     }
-    const bool multiSelect = selPaths.size() > 1;
+    const bool single = (targets.size() == 1);
 
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return;
 
-    if (targetIsDir) {
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN, L"&Open");
+    AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN, L"&Open");
+    if (anyDir) {
+        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_NEW_TAB, L"Open in New &Tab");
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_NEW_WINDOW, L"Open in New &Window");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_EXPLORER, L"Open in &Explorer");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    }
+    if (single) {
+        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_EXPLORER,
+                    anyDir ? L"Open in &Explorer" : L"Show in &Explorer");
+    }
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    if (allDir) {
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_CMD, L"Open &Command Prompt here");
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_POWERSHELL, L"Open Power&Shell here");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_DELETE_RECYCLE, L"&Delete (Recycle Bin)");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_DELETE_PERMANENT, L"Permanently &Delete");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_RENAME, L"Re&name");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_PROPERTIES, L"Propert&ies");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_PATH, L"Cop&y Path");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_NAME, L"Copy &Name");
-    } else {
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN, L"&Open");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_EXPLORER, L"Show in &Explorer");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_DELETE_RECYCLE, L"&Delete (Recycle Bin)");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_DELETE_PERMANENT, L"Permanently &Delete");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_RENAME, L"Re&name");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_PROPERTIES, L"Propert&ies");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_PATH, L"Cop&y Path");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_NAME, L"Copy &Name");
     }
+    AppendMenuW(hMenu, MF_STRING, IDM_CTX_DELETE_RECYCLE, L"&Delete (Recycle Bin)");
+    AppendMenuW(hMenu, MF_STRING, IDM_CTX_DELETE_PERMANENT, L"Permanently &Delete");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    if (single) {
+        AppendMenuW(hMenu, MF_STRING, IDM_CTX_RENAME, L"Re&name");
+    }
+    AppendMenuW(hMenu, MF_STRING, IDM_CTX_PROPERTIES, L"Propert&ies");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_PATH, single ? L"Cop&y Path" : L"Cop&y Paths");
+    AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_NAME, single ? L"Copy &Name" : L"Copy &Names");
 
     // TPM_RETURNCMD makes TrackPopupMenu return the chosen id directly instead
     // of posting WM_COMMAND. Handling the return value keeps the menu working
@@ -721,85 +974,7 @@ void MainWindow::ShowItemContextMenu(int x, int y, int row) {
     m_lastMenuCloseTick = GetTickCount();
     DestroyMenu(hMenu);
 
-    if (cmd != 0) {
-        if (multiSelect) {
-            ExecuteItemCommandMulti(cmd, selPaths, selNames, targetPath,
-                                    targetName, targetIsDir);
-        } else {
-            ExecuteItemCommand(cmd, targetPath, targetName, targetIsDir);
-        }
-    }
-}
-
-// Multi-select variant: mutating whole-selection commands (delete) run
-// against every entry snapshotted when the menu opened; everything else
-// falls back to the anchor entry the menu was opened on.
-void MainWindow::ExecuteItemCommandMulti(
-        WORD cmdId, const std::vector<std::wstring>& paths,
-        const std::vector<std::wstring>& names,
-        const std::wstring& anchorPath, const std::wstring& anchorName,
-        bool anchorIsDir) {
-    switch (cmdId) {
-    case IDM_CTX_DELETE_RECYCLE:
-    case IDM_CTX_DELETE_PERMANENT: {
-        const bool permanent = (cmdId == IDM_CTX_DELETE_PERMANENT);
-
-        // Single confirmation up front, listing what will be removed. The
-        // count and total are captured before any deletion starts.
-        std::wstring msg = permanent
-            ? (L"Permanently delete " + std::to_wstring(paths.size()) +
-               L" selected items?\n\nThis action cannot be undone!")
-            : (L"Move " + std::to_wstring(paths.size()) +
-               L" selected items to the Recycle Bin?");
-        if (MessageBoxW(m_hwnd, msg.c_str(), L"Confirm Delete",
-                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
-            return;
-
-        int okCount = 0, failCount = 0;
-        for (size_t i = 0; i < paths.size(); ++i) {
-            const std::wstring& path = paths[i];
-            if (!FileUtils::PathExists(path)) { ++failCount; continue; }
-            bool ok = permanent
-                ? FileUtils::PermanentDeleteNoConfirm(m_hwnd, path)
-                : FileUtils::DeleteToRecycleBin(m_hwnd, path);
-            if (ok) ++okCount; else ++failCount;
-        }
-
-        std::wstring status = L"Deleted " + std::to_wstring(okCount) +
-                              L" item(s)";
-        if (failCount > 0)
-            status += L", " + std::to_wstring(failCount) + L" failed/skipped";
-        SetStatusText(0, status);
-        RefreshCurrentDirectory();
-        break;
-    }
-    case IDM_CTX_COPY_PATH: {
-        std::wstring joined;
-        for (size_t i = 0; i < paths.size(); ++i) {
-            if (i) joined += L"\r\n";
-            joined += paths[i];
-        }
-        FileUtils::CopyToClipboard(m_hwnd, joined);
-        SetStatusText(0, std::to_wstring(paths.size()) +
-                         L" paths copied to clipboard");
-        break;
-    }
-    case IDM_CTX_COPY_NAME: {
-        std::wstring joined;
-        for (size_t i = 0; i < names.size(); ++i) {
-            if (i) joined += L"\r\n";
-            joined += names[i];
-        }
-        FileUtils::CopyToClipboard(m_hwnd, joined);
-        SetStatusText(0, std::to_wstring(names.size()) +
-                         L" names copied to clipboard");
-        break;
-    }
-    // Single-target commands keep the anchor-entry semantics.
-    default:
-        ExecuteItemCommand(cmdId, anchorPath, anchorName, anchorIsDir);
-        break;
-    }
+    if (cmd != 0) ExecuteItemCommand(cmd, targets);
 }
 
 void MainWindow::ShowEmptyAreaContextMenu(int x, int y) {
@@ -826,73 +1001,198 @@ void MainWindow::ShowEmptyAreaContextMenu(int x, int y) {
     if (cmd != 0) ExecuteFolderCommand(cmd);
 }
 
+void MainWindow::ShowTabContextMenu(int tabIndex, POINT screenPt) {
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return;
+
+    AppendMenuW(hMenu, MF_STRING, IDM_TAB_NEW, L"New &Tab");
+    if (tabIndex >= 0 && tabIndex < static_cast<int>(m_tabs.size())) {
+        AppendMenuW(hMenu, MF_STRING, IDM_TAB_CLOSE_THIS, L"&Close Tab");
+        AppendMenuW(hMenu, MF_STRING | (m_tabs.size() > 1 ? 0 : MF_GRAYED),
+                    IDM_TAB_CLOSE_OTHERS, L"Close &Other Tabs");
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        if (!m_tabs[tabIndex]->currentPath.empty()) {
+            AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_NEW_WINDOW,
+                        L"Open in New &Window");
+        }
+    }
+
+    m_menuOpen = true;
+    WORD cmd = static_cast<WORD>(
+        TrackPopupMenu(hMenu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON |
+                                      TPM_RETURNCMD,
+                       screenPt.x, screenPt.y, 0, m_hwnd, nullptr));
+    m_menuOpen = false;
+    m_lastMenuCloseTick = GetTickCount();
+    DestroyMenu(hMenu);
+
+    switch (cmd) {
+    case IDM_TAB_NEW:
+        NewTab(L"");
+        SetFocus(m_hwndAddressBar);
+        break;
+    case IDM_TAB_CLOSE_THIS:
+        if (tabIndex >= 0 && tabIndex < static_cast<int>(m_tabs.size())) {
+            CloseTab(tabIndex);
+            SetFocus(m_hwndListView);
+        }
+        break;
+    case IDM_TAB_CLOSE_OTHERS:
+        if (tabIndex >= 0 && tabIndex < static_cast<int>(m_tabs.size())) {
+            CloseOtherTabs(tabIndex);
+            SetFocus(m_hwndListView);
+        }
+        break;
+    case IDM_CTX_OPEN_NEW_WINDOW:
+        if (tabIndex >= 0 && tabIndex < static_cast<int>(m_tabs.size())
+            && !m_tabs[tabIndex]->currentPath.empty()) {
+            if (!FileUtils::LaunchNewInstance(m_tabs[tabIndex]->currentPath))
+                SetStatusText(0, L"Failed to start a new instance");
+        }
+        break;
+    }
+}
+
 int MainWindow::RowForPath(const std::wstring& path) const {
     const int rows = ListView_GetItemCount(m_hwndListView);
     for (int r = 0; r < rows; ++r) {
         int di = DataIndexFromRow(r);
-        if (di < 0 || !m_session) continue;
-        if (di >= static_cast<int>(m_session->items.size())) continue;
-        if (m_session->items[di].fullPath == path) return r;
+        if (di < 0 || !HasActiveTab() || !m_tabs[m_activeTab]->session) continue;
+        const auto& items = m_tabs[m_activeTab]->session->items;
+        if (di >= static_cast<int>(items.size())) continue;
+        if (items[di].fullPath == path) return r;
     }
     return -1;
 }
 
-void MainWindow::ExecuteItemCommand(WORD cmdId, const std::wstring& path,
-                                    const std::wstring& name, bool isDir) {
-    // The entry was captured when the menu opened. Mutating commands therefore
-    // re-verify that the path still exists before touching anything: while the
-    // menu was modal the file may have been deleted or moved by someone else.
+void MainWindow::ExecuteItemCommand(WORD cmdId,
+                                    const std::vector<CapturedEntry>& targets) {
+    if (targets.empty()) return;
+
+    auto existingPaths = [&]() {
+        std::vector<std::wstring> out;
+        for (const auto& t : targets) {
+            if (FileUtils::PathExists(t.path)) out.push_back(t.path);
+        }
+        return out;
+    };
+    auto uniqueDirsForShell = [&]() {
+        // Directories the command should run in: directory targets use their
+        // own path, file targets use their parent directory; duplicates (for
+        // files sharing a parent) collapse to one.
+        std::vector<std::wstring> out;
+        for (const auto& t : targets) {
+            std::wstring dir = t.isDirectory ? t.path : FileUtils::GetParentPath(t.path);
+            if (dir.empty()) continue;
+            bool dup = false;
+            for (const auto& d : out) {
+                if (_wcsicmp(d.c_str(), dir.c_str()) == 0) { dup = true; break; }
+            }
+            if (!dup) out.push_back(dir);
+        }
+        return out;
+    };
+    const bool single = (targets.size() == 1);
+    const CapturedEntry& first = targets[0];
+
+    // The entries were captured when the menu opened. Mutating commands
+    // therefore re-verify that the path still exists before touching anything:
+    // while the menu was modal the file may have been deleted or moved.
     switch (cmdId) {
     case IDM_CTX_OPEN:
-        if (isDir) NavigateTo(path);
-        else ShellExecuteW(m_hwnd, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (single) {
+            if (first.isDirectory) NavigateTo(first.path);
+            else ShellExecuteW(m_hwnd, L"open", first.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else {
+            // Multi-selection: files open with their default handler, folders
+            // each open in their own tab (no extra processes).
+            for (const auto& t : targets) {
+                if (t.isDirectory) NewTab(t.path);
+                else ShellExecuteW(m_hwnd, L"open", t.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }
+        }
         break;
-    case IDM_CTX_OPEN_NEW_WINDOW:
-        if (!FileUtils::LaunchNewInstance(isDir ? path : FileUtils::GetParentPath(path)))
-            SetStatusText(0, L"Failed to start a new instance");
+    case IDM_CTX_OPEN_NEW_TAB:
+        for (const auto& t : targets) {
+            if (t.isDirectory) NewTab(t.path);
+        }
+        SetFocus(m_hwndListView);
         break;
-    case IDM_CTX_OPEN_EXPLORER:
-        if (!FileUtils::PathExists(path)) {
-            SetStatusText(0, L"Gone: " + name);
+    case IDM_CTX_OPEN_NEW_WINDOW: {
+        bool allOk = true;
+        for (const auto& t : targets) {
+            std::wstring dir = t.isDirectory ? t.path : FileUtils::GetParentPath(t.path);
+            if (!FileUtils::LaunchNewInstance(dir)) allOk = false;
+        }
+        if (!allOk) SetStatusText(0, L"Failed to start a new instance");
+        break;
+    }
+    case IDM_CTX_OPEN_EXPLORER: {
+        // Single-selection menu only; if invoked otherwise, act on the first.
+        if (!FileUtils::PathExists(first.path)) {
+            SetStatusText(0, L"Gone: " + first.name);
             RefreshCurrentDirectory();
             break;
         }
-        FileUtils::OpenInExplorer(path);
+        FileUtils::OpenInExplorer(first.path);
         break;
-    case IDM_CTX_OPEN_CMD:
-        FileUtils::OpenCommandPrompt(isDir ? path : FileUtils::GetParentPath(path));
+    }
+    case IDM_CTX_OPEN_CMD: {
+        for (const auto& dir : uniqueDirsForShell())
+            FileUtils::OpenCommandPrompt(dir);
         break;
-    case IDM_CTX_OPEN_POWERSHELL:
-        FileUtils::OpenPowerShell(isDir ? path : FileUtils::GetParentPath(path));
+    }
+    case IDM_CTX_OPEN_POWERSHELL: {
+        for (const auto& dir : uniqueDirsForShell())
+            FileUtils::OpenPowerShell(dir);
         break;
-    case IDM_CTX_DELETE_RECYCLE:
-        if (!FileUtils::PathExists(path)) {
-            SetStatusText(0, L"Already gone: " + name);
+    }
+    case IDM_CTX_DELETE_RECYCLE: {
+        std::vector<std::wstring> present = existingPaths();
+        if (present.empty()) {
+            SetStatusText(0, L"Already gone: " + first.name);
             RefreshCurrentDirectory();
             break;
         }
-        if (FileUtils::DeleteToRecycleBin(m_hwnd, path)) {
-            SetStatusText(0, L"Deleted: " + name);
+        int n = FileUtils::DeleteManyToRecycleBin(m_hwnd, present);
+        if (n > 0) {
+            if (single) SetStatusText(0, L"Deleted: " + first.name);
+            else {
+                wchar_t buf[64];
+                swprintf_s(buf, L"Deleted %d items", n);
+                SetStatusText(0, buf);
+            }
             RefreshCurrentDirectory();
+        } else {
+            SetStatusText(0, L"Delete failed");
         }
         break;
-    case IDM_CTX_DELETE_PERMANENT:
-        if (!FileUtils::PathExists(path)) {
-            SetStatusText(0, L"Already gone: " + name);
+    }
+    case IDM_CTX_DELETE_PERMANENT: {
+        std::vector<std::wstring> present = existingPaths();
+        if (present.empty()) {
+            SetStatusText(0, L"Already gone: " + first.name);
             RefreshCurrentDirectory();
             break;
         }
-        if (FileUtils::PermanentDelete(m_hwnd, path)) {
-            SetStatusText(0, L"Permanently deleted: " + name);
+        int n = FileUtils::PermanentDeleteMany(m_hwnd, present);
+        if (n > 0) {
+            if (single) SetStatusText(0, L"Permanently deleted: " + first.name);
+            else {
+                wchar_t buf[64];
+                swprintf_s(buf, L"Permanently deleted %d items", n);
+                SetStatusText(0, buf);
+            }
             RefreshCurrentDirectory();
         }
         break;
+    }
     case IDM_CTX_RENAME: {
         // Inline editing needs a current row, so resolve it by path now
         // instead of trusting the row captured when the menu opened.
-        int row = RowForPath(path);
+        int row = RowForPath(first.path);
         if (row < 0) {
-            SetStatusText(0, L"Item is no longer listed: " + name);
+            SetStatusText(0, L"Item is no longer listed: " + first.name);
             break;
         }
         ListView_SetItemState(m_hwndListView, row,
@@ -901,42 +1201,73 @@ void MainWindow::ExecuteItemCommand(WORD cmdId, const std::wstring& path,
         ListView_EditLabel(m_hwndListView, row);
         break;
     }
-    case IDM_CTX_PROPERTIES:
-        if (!FileUtils::PathExists(path)) {
-            SetStatusText(0, L"Gone: " + name);
+    case IDM_CTX_PROPERTIES: {
+        std::vector<std::wstring> present = existingPaths();
+        if (present.empty()) {
+            SetStatusText(0, L"Gone: " + first.name);
             RefreshCurrentDirectory();
             break;
         }
-        FileUtils::ShowProperties(m_hwnd, path);
+        FileUtils::ShowPropertiesMany(m_hwnd, present);
         break;
-    case IDM_CTX_COPY_PATH:
-        FileUtils::CopyToClipboard(m_hwnd, path);
-        SetStatusText(0, L"Path copied to clipboard");
+    }
+    case IDM_CTX_COPY_PATH: {
+        std::wstring text;
+        for (size_t i = 0; i < targets.size(); ++i) {
+            if (i) text += L"\r\n";
+            text += targets[i].path;
+        }
+        FileUtils::CopyToClipboard(m_hwnd, text);
+        if (single) SetStatusText(0, L"Path copied to clipboard");
+        else {
+            wchar_t buf[64];
+            swprintf_s(buf, L"%zu paths copied to clipboard", targets.size());
+            SetStatusText(0, buf);
+        }
         break;
-    case IDM_CTX_COPY_NAME:
-        FileUtils::CopyToClipboard(m_hwnd, name);
-        SetStatusText(0, L"Name copied to clipboard");
+    }
+    case IDM_CTX_COPY_NAME: {
+        std::wstring text;
+        for (size_t i = 0; i < targets.size(); ++i) {
+            if (i) text += L"\r\n";
+            text += targets[i].name;
+        }
+        FileUtils::CopyToClipboard(m_hwnd, text);
+        if (single) SetStatusText(0, L"Name copied to clipboard");
+        else {
+            wchar_t buf[64];
+            swprintf_s(buf, L"%zu names copied to clipboard", targets.size());
+            SetStatusText(0, buf);
+        }
         break;
+    }
     }
 }
 
 void MainWindow::ExecuteFolderCommand(WORD cmdId) {
+    if (!HasActiveTab()) return;
+    const std::wstring& currentPath = ActiveTab().currentPath;
+    if (currentPath.empty()) return;
+
     switch (cmdId) {
     case IDM_VIEW_REFRESH:
         RefreshCurrentDirectory();
         break;
-    case IDM_CTX_OPEN_EXPLORER: FileUtils::OpenInExplorer(m_currentPath); break;
-    case IDM_CTX_OPEN_CMD:      FileUtils::OpenCommandPrompt(m_currentPath); break;
-    case IDM_CTX_OPEN_POWERSHELL: FileUtils::OpenPowerShell(m_currentPath); break;
+    case IDM_CTX_OPEN_EXPLORER: FileUtils::OpenInExplorer(currentPath); break;
+    case IDM_CTX_OPEN_CMD:      FileUtils::OpenCommandPrompt(currentPath); break;
+    case IDM_CTX_OPEN_POWERSHELL: FileUtils::OpenPowerShell(currentPath); break;
     case IDM_CTX_OPEN_NEW_WINDOW:
-        if (!FileUtils::LaunchNewInstance(m_currentPath))
+        if (!FileUtils::LaunchNewInstance(currentPath))
             SetStatusText(0, L"Failed to start a new instance");
         break;
+    case IDM_CTX_OPEN_NEW_TAB:
+        NewTab(currentPath);
+        break;
     case IDM_CTX_PROPERTIES:
-        FileUtils::ShowProperties(m_hwnd, m_currentPath);
+        FileUtils::ShowProperties(m_hwnd, currentPath);
         break;
     case IDM_CTX_COPY_PATH:
-        FileUtils::CopyToClipboard(m_hwnd, m_currentPath);
+        FileUtils::CopyToClipboard(m_hwnd, currentPath);
         SetStatusText(0, L"Path copied to clipboard");
         break;
     }
@@ -944,7 +1275,7 @@ void MainWindow::ExecuteFolderCommand(WORD cmdId) {
 
 // ===================== command =====================
 
-LRESULT MainWindow::OnCommand(WORD id, WORD code, HWND hwndCtrl) {
+LRESULT MainWindow::OnCommand(WORD id, WORD /*code*/, HWND /*hwndCtrl*/) {
     switch (id) {
     case IDC_GO_BTN: {
         wchar_t buf[MAX_PATH * 2];
@@ -964,35 +1295,67 @@ LRESULT MainWindow::OnCommand(WORD id, WORD code, HWND hwndCtrl) {
     case IDM_VIEW_REFRESH:
         RefreshCurrentDirectory();
         return 0;
+    case IDM_TAB_NEW:
+        NewTab(L"");
+        SetFocus(m_hwndAddressBar);
+        return 0;
+    case IDM_TAB_CLOSE:
+        if (HasActiveTab()) {
+            CloseTab(m_activeTab);
+            if (HasActiveTab()) SetFocus(m_hwndListView);
+        }
+        return 0;
+    case IDM_TAB_NEXT:
+        SelectNextTab(1);
+        return 0;
+    case IDM_TAB_PREV:
+        SelectNextTab(-1);
+        return 0;
+    default:
+        if (id >= IDM_TAB_SELECT_BASE && id < IDM_TAB_SELECT_BASE + 9) {
+            SelectTab(id - IDM_TAB_SELECT_BASE);
+            return 0;
+        }
+        break;
     }
 
     // Context-menu ids arriving as ordinary WM_COMMAND (keyboard menu key).
-    // Resolve the selection to a path here so the command never depends on a
-    // row index that the list may have re-sorted since.
-    if (id < IDM_CTX_OPEN || id > IDM_CTX_OPEN_NEW_WINDOW) return 0;
+    // Resolve the whole selection to paths here so the command never depends
+    // on a row index that the list may have re-sorted since.
+    if (id < IDM_CTX_OPEN || id > IDM_CTX_OPEN_NEW_TAB) return 0;
 
     int row = GetSelectedRow();
-    const ScanItem* item = (row >= 0) ? ItemFromRow(row) : nullptr;
-    if (item) ExecuteItemCommand(id, item->fullPath, item->name, item->isDirectory);
-    else      ExecuteFolderCommand(id);
+    std::vector<CapturedEntry> targets = CaptureSelection(row);
+    if (!targets.empty()) ExecuteItemCommand(id, targets);
+    else                  ExecuteFolderCommand(id);
     return 0;
 }
 
 // ===================== scan notifications =====================
 
 LRESULT MainWindow::OnScanItemReady(WPARAM wp, LPARAM lp) {
-    // Ignore stale-session messages
-    if (static_cast<uint64_t>(lp) != m_currentGen) return 0;
+    uint64_t gen = static_cast<uint64_t>(lp);
+    int idx = TabIndexForSessionGeneration(gen);
+    if (idx < 0) return 0;
+    if (idx != m_activeTab) return 0;  // background tab: data updates in-session
     size_t itemIndex = static_cast<size_t>(wp);
     UpdateListViewItem(itemIndex);
     return 0;
 }
 
 LRESULT MainWindow::OnScanComplete(WPARAM /*wp*/, LPARAM lp) {
-    if (static_cast<uint64_t>(lp) != m_currentGen) return 0;
-    m_isScanning = false;
+    uint64_t gen = static_cast<uint64_t>(lp);
+    int idx = TabIndexForSessionGeneration(gen);
+    if (idx < 0) return 0;  // tab closed
+    TabState& t = *m_tabs[idx];
+    t.isScanning = false;
+    if (idx != m_activeTab) {
+        // Background tab finished while another tab is shown: nothing to do
+        // on screen; the results are already in its session.
+        return 0;
+    }
     KillTimer(m_hwnd, IDT_STATUSBAR_UPDATE);
-    SortItems(m_sortColumn, m_sortAscending);
+    SortItems(t.sortColumn, t.sortAscending);
     UpdateStatusBar();
     SetStatusText(0, L"Scan complete");
     return 0;
@@ -1006,15 +1369,18 @@ void MainWindow::SetStatusText(int part, const std::wstring& text) {
 }
 
 void MainWindow::UpdateStatusBar() {
-    if (!m_session) {
+    if (!HasActiveTab() || !m_tabs[m_activeTab]->session) {
         SetStatusText(0, L"Ready");
+        SetStatusText(1, L"");
+        SetStatusText(2, L"");
         return;
     }
-    const auto& items = m_session->items;
+    TabState& t = ActiveTab();
+    const auto& items = t.session->items;
     int totalItems = static_cast<int>(items.size());
 
     // Sum completed sizes (folders scanned so far + all files)
-    uint64_t totalSize = m_fileBytes;
+    uint64_t totalSize = t.fileBytes;
     int completed = 0, dirs = 0, files = 0;
     for (const auto& it : items) {
         if (it.isDirectory) { dirs++; if (it.scanComplete) { totalSize += it.size; completed++; } }
@@ -1023,7 +1389,7 @@ void MainWindow::UpdateStatusBar() {
 
     wchar_t buf[256];
 
-    if (m_isScanning) {
+    if (t.isScanning) {
         swprintf_s(buf, L"Scanning %d / %d", completed, totalItems);
         SetStatusText(0, buf);
     } else {

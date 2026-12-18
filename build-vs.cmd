@@ -55,13 +55,14 @@ cl.exe %CFLAGS%"%~dp0MainWindow.obj" "%SRC_DIR%\MainWindow.cpp"  || goto :error
 cl.exe %CFLAGS%"%~dp0DirScanner.obj" "%SRC_DIR%\DirScanner.cpp"  || goto :error
 cl.exe %CFLAGS%"%~dp0FileUtils.obj"  "%SRC_DIR%\FileUtils.cpp"   || goto :error
 cl.exe %CFLAGS%"%~dp0SelfTest.obj"   "%SRC_DIR%\SelfTest.cpp"    || goto :error
+cl.exe %CFLAGS%"%~dp0TabBar.obj"     "%SRC_DIR%\TabBar.cpp"      || goto :error
 
 echo.
 echo Linking...
 set "LDFLAGS=/nologo /MACHINE:X64 /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /OUT:"%EXE_NAME%""
 set "LIBS=user32.lib gdi32.lib comctl32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib uuid.lib advapi32.lib kernel32.lib"
 
-link.exe %LDFLAGS% main.obj MainWindow.obj DirScanner.obj FileUtils.obj SelfTest.obj %LIBS% || goto :error
+link.exe %LDFLAGS% main.obj MainWindow.obj DirScanner.obj FileUtils.obj SelfTest.obj TabBar.obj %LIBS% || goto :error
 
 popd
 echo.

@@ -59,7 +59,8 @@ $SourceFiles = @(
     (Join-Path $SrcDir "main.cpp"),
     (Join-Path $SrcDir "MainWindow.cpp"),
     (Join-Path $SrcDir "DirScanner.cpp"),
-    (Join-Path $SrcDir "FileUtils.cpp")
+    (Join-Path $SrcDir "FileUtils.cpp"),
+    (Join-Path $SrcDir "TabBar.cpp")
 )
 
 # Compiler arguments

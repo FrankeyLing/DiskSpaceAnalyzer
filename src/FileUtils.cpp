@@ -1,10 +1,11 @@
-﻿#include "FileUtils.h"
+#include "FileUtils.h"
 #include <cwchar>
 #include <cstdio>
 #include <sstream>
 #include <iomanip>
 #include <knownfolders.h>
 #include <shlguid.h>
+#include <shlobj.h>
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
@@ -193,7 +194,49 @@ bool DeleteToRecycleBin(HWND hwnd, const std::wstring& path) {
     return (result == 0 && !fos.fAnyOperationsAborted);
 }
 
+int DeleteManyToRecycleBin(HWND hwnd, const std::vector<std::wstring>& paths) {
+    if (paths.empty())
+        return 0;
+
+    if (paths.size() == 1)
+        return DeleteToRecycleBin(hwnd, paths[0]) ? 1 : 0;
+
+    // One shell operation for the whole selection, so one recycle entry and
+    // one undo puts everything back. pFrom is a double-null-terminated list
+    // of null-terminated paths.
+    std::wstring list;
+    for (const auto& p : paths) {
+        if (p.empty()) continue;
+        list += p;
+        list.push_back(L'\0');
+    }
+    if (list.empty())
+        return 0;
+    list.push_back(L'\0');
+
+    SHFILEOPSTRUCTW fos;
+    ZeroMemory(&fos, sizeof(fos));
+    fos.hwnd = hwnd;
+    fos.wFunc = FO_DELETE;
+    fos.pFrom = list.c_str();
+    fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+    fos.fAnyOperationsAborted = FALSE;
+
+    int result = SHFileOperationW(&fos);
+    if (result != 0 || fos.fAnyOperationsAborted)
+        return 0;
+
+    int count = 0;
+    for (const auto& p : paths) {
+        if (!PathExists(p)) ++count;
+    }
+    return count;
+}
+
 bool PermanentDelete(HWND hwnd, const std::wstring& path) {
+    if (!PathExists(path))
+        return false;
+
     // Confirm with user
     std::wstring msg = L"Are you sure you want to permanently delete:\n\n"
                        + path +
@@ -202,13 +245,6 @@ bool PermanentDelete(HWND hwnd, const std::wstring& path) {
     int response = MessageBoxW(hwnd, msg.c_str(), L"Confirm Permanent Delete",
                                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
     if (response != IDYES)
-        return false;
-
-    return PermanentDeleteNoConfirm(hwnd, path);
-}
-
-bool PermanentDeleteNoConfirm(HWND hwnd, const std::wstring& path) {
-    if (!PathExists(path))
         return false;
 
     // SHFileOperation with FOF_NORECYCLEBIN for permanent delete
@@ -251,6 +287,147 @@ bool PermanentDeleteNoConfirm(HWND hwnd, const std::wstring& path) {
     }
 
     return true;
+}
+
+int PermanentDeleteMany(HWND hwnd, const std::vector<std::wstring>& paths) {
+    if (paths.empty())
+        return 0;
+    if (paths.size() == 1)
+        return PermanentDelete(hwnd, paths[0]) ? 1 : 0;
+
+    // One confirmation for the whole selection, naming what will go.
+    std::wstring msg = L"Are you sure you want to permanently delete these "
+                       + std::to_wstring(paths.size()) + L" items?\n\n";
+    const size_t kMaxListed = 12;
+    for (size_t i = 0; i < paths.size() && i < kMaxListed; ++i) {
+        msg += paths[i];
+        msg += L"\n";
+    }
+    if (paths.size() > kMaxListed) {
+        msg += L"... and " + std::to_wstring(paths.size() - kMaxListed)
+             + L" more\n";
+    }
+    msg += L"\nThis action cannot be undone!";
+
+    int response = MessageBoxW(hwnd, msg.c_str(), L"Confirm Permanent Delete",
+                                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    if (response != IDYES)
+        return 0;
+
+    // One shell operation for all of them; FOF_WANTNUKEWARNING keeps the
+    // shell's own nuke prompt out of the way since we already confirmed.
+    std::wstring list;
+    for (const auto& p : paths) {
+        if (p.empty()) continue;
+        list += p;
+        list.push_back(L'\0');
+    }
+    if (list.empty())
+        return 0;
+    list.push_back(L'\0');
+
+    SHFILEOPSTRUCTW fos;
+    ZeroMemory(&fos, sizeof(fos));
+    fos.hwnd = hwnd;
+    fos.wFunc = FO_DELETE;
+    fos.pFrom = list.c_str();
+    fos.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+    fos.fAnyOperationsAborted = FALSE;
+
+    int result = SHFileOperationW(&fos);
+
+    int count = 0;
+    for (const auto& p : paths) {
+        if (!PathExists(p)) ++count;
+    }
+    // If the shell refused outright and nothing disappeared, fall back to
+    // per-item removal so one locked entry does not block the rest.
+    if (result != 0 && count == 0) {
+        for (const auto& p : paths) {
+            DWORD attrs = GetFileAttributesW(p.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES) { ++count; continue; }
+            if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+                std::wstring one = p;
+                one.push_back(L'\0');
+                one.push_back(L'\0');
+                SHFILEOPSTRUCTW f2;
+                ZeroMemory(&f2, sizeof(f2));
+                f2.hwnd = nullptr;
+                f2.wFunc = FO_DELETE;
+                f2.pFrom = one.c_str();
+                f2.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+                if (SHFileOperationW(&f2) == 0 && !PathExists(p)) ++count;
+            } else if (DeleteFileW(p.c_str()) || !PathExists(p)) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+void ShowPropertiesMany(HWND hwnd, const std::vector<std::wstring>& paths) {
+    if (paths.empty())
+        return;
+    if (paths.size() == 1) {
+        ShowProperties(hwnd, paths[0]);
+        return;
+    }
+
+    // Build a shell data object holding every selected path, then let the
+    // shell show its multi-item property sheet.
+    std::vector<PIDLIST_ABSOLUTE> pidls;
+    pidls.reserve(paths.size());
+    for (const auto& p : paths) {
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (SUCCEEDED(SHParseDisplayName(p.c_str(), nullptr, &pidl, 0, nullptr)) && pidl)
+            pidls.push_back(pidl);
+    }
+    if (pidls.empty()) {
+        ShowProperties(hwnd, paths[0]);
+        return;
+    }
+
+    std::vector<PCUITEMID_CHILD> children;
+    children.reserve(pidls.size());
+    for (auto* pidl : pidls) {
+        children.push_back(ILFindLastID(pidl));
+    }
+
+    // The parent folder of the first item owns the child PIDLs. For the
+    // shell IDList Array to be valid, all items normally share a parent; if
+    // they do not, fall back to individual dialogs.
+    bool sameParent = true;
+    std::wstring parent0 = GetParentPath(paths[0]);
+    for (size_t i = 1; i < paths.size(); ++i) {
+        if (_wcsicmp(GetParentPath(paths[i]).c_str(), parent0.c_str()) != 0) {
+            sameParent = false;
+            break;
+        }
+    }
+
+    bool shown = false;
+    if (sameParent) {
+        PIDLIST_ABSOLUTE parentPidl = nullptr;
+        if (SUCCEEDED(SHParseDisplayName(parent0.c_str(), nullptr, &parentPidl, 0, nullptr))
+            && parentPidl) {
+            IDataObject* pdo = nullptr;
+            HRESULT hr = SHCreateDataObject(parentPidl, static_cast<UINT>(children.size()),
+                                             children.data(), nullptr,
+                                             IID_PPV_ARGS(&pdo));
+            CoTaskMemFree(parentPidl);
+            if (SUCCEEDED(hr) && pdo) {
+                if (SUCCEEDED(SHMultiFileProperties(pdo, 0)))
+                    shown = true;
+                pdo->Release();
+            }
+        }
+    }
+
+    for (auto* pidl : pidls) CoTaskMemFree(pidl);
+
+    if (!shown) {
+        for (const auto& p : paths) ShowProperties(hwnd, p);
+    }
 }
 
 void ShowProperties(HWND hwnd, const std::wstring& path) {

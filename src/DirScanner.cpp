@@ -1,61 +1,43 @@
-﻿#include "DirScanner.h"
+#include "DirScanner.h"
 #include "resource.h"
 #include <algorithm>
 
-DirScanner::DirScanner() = default;
+std::atomic<uint64_t> DirScanner::s_nextGeneration{ 0 };
 
-DirScanner::~DirScanner() {
-    JoinAll();
+namespace {
+std::mutex g_trackMutex;
+std::condition_variable g_trackCv;
+int g_liveThreads = 0;
 }
 
-std::shared_ptr<ScanSession> DirScanner::Current() const {
-    std::lock_guard<std::mutex> lock(m_currentMutex);
-    return m_current;
-}
-
-void DirScanner::CancelCurrent() {
-    std::shared_ptr<ScanSession> s;
-    {
-        std::lock_guard<std::mutex> lock(m_currentMutex);
-        s = m_current;
-    }
-    if (s) s->cancelled.store(true);
+void DirScanner::Cancel(const std::shared_ptr<ScanSession>& session) {
+    if (session) session->cancelled.store(true);
 }
 
 void DirScanner::ThreadStarted() {
-    std::lock_guard<std::mutex> lock(m_trackMutex);
-    ++m_liveThreads;
+    std::lock_guard<std::mutex> lock(g_trackMutex);
+    ++g_liveThreads;
 }
 
 void DirScanner::ThreadFinished() {
     {
-        std::lock_guard<std::mutex> lock(m_trackMutex);
-        --m_liveThreads;
+        std::lock_guard<std::mutex> lock(g_trackMutex);
+        --g_liveThreads;
     }
-    m_trackCv.notify_all();
+    g_trackCv.notify_all();
 }
 
 void DirScanner::JoinAll() {
-    {
-        std::lock_guard<std::mutex> lock(m_currentMutex);
-        if (m_current) m_current->cancelled.store(true);
-    }
-    std::unique_lock<std::mutex> lock(m_trackMutex);
-    m_trackCv.wait(lock, [&] { return m_liveThreads == 0; });
+    std::unique_lock<std::mutex> lock(g_trackMutex);
+    g_trackCv.wait(lock, [] { return g_liveThreads == 0; });
 }
 
 std::shared_ptr<ScanSession> DirScanner::StartScan(const std::wstring& directory,
                                                      HWND hwndNotify) {
-    // Cancel previous session (non-blocking); its workers self-terminate.
-    {
-        std::lock_guard<std::mutex> lock(m_currentMutex);
-        if (m_current) m_current->cancelled.store(true);
-    }
-
     auto session = std::make_shared<ScanSession>();
     session->rootPath = directory;
     session->hwndNotify = hwndNotify;
-    session->generation = m_nextGeneration.fetch_add(1) + 1;
+    session->generation = s_nextGeneration.fetch_add(1) + 1;
 
     // Fast synchronous enumeration of immediate children
     EnumerateChildren(directory, *session);
@@ -66,12 +48,6 @@ std::shared_ptr<ScanSession> DirScanner::StartScan(const std::wstring& directory
             session->taskQueue.push_back(i);
     }
     session->totalTasks = static_cast<int>(session->taskQueue.size());
-
-    // Publish as current
-    {
-        std::lock_guard<std::mutex> lock(m_currentMutex);
-        m_current = session;
-    }
 
     if (session->totalTasks == 0) {
         session->scanDone.store(true);
@@ -88,7 +64,7 @@ std::shared_ptr<ScanSession> DirScanner::StartScan(const std::wstring& directory
 
     for (unsigned int i = 0; i < threadCount; ++i) {
         ThreadStarted();
-        std::thread([this, session]() { WorkerThreadProc(session, this); }).detach();
+        std::thread([session]() { WorkerThreadProc(session); }).detach();
     }
     return session;
 }
@@ -237,8 +213,7 @@ uint64_t DirScanner::ComputeDirectorySize(const std::wstring& rootPath,
 
 // ---------------- worker ----------------
 
-void DirScanner::WorkerThreadProc(std::shared_ptr<ScanSession> session,
-                                   DirScanner* self) {
+void DirScanner::WorkerThreadProc(std::shared_ptr<ScanSession> session) {
     while (true) {
         if (session->cancelled.load())
             break;
@@ -266,5 +241,5 @@ void DirScanner::WorkerThreadProc(std::shared_ptr<ScanSession> session,
         }
     }
 
-    self->ThreadFinished();
+    ThreadFinished();
 }

@@ -10,21 +10,30 @@
 
 ## 界面与操作
 
-窗口从上到下是三部分：地址栏（含浏览、上一级、刷新按钮）、文件列表、状态栏。
+窗口从上到下是四部分：标签栏、地址栏（含浏览、上一级、刷新按钮）、文件列表、状态栏。每个标签是独立的目录视图，可以同时开着几个目录各自扫描；关掉标签只是取消它的扫描，不会影响其他标签。
 
 | 操作 | 效果 |
 | --- | --- |
+| 标签栏右侧 `+` | 新开一个标签（从当前目录开始） |
+| `Ctrl`+`T` | 同上，新开标签 |
+| `Ctrl`+`W` | 关闭当前标签；关掉最后一个标签即关闭窗口 |
+| `Ctrl`+`Tab` / `Ctrl`+`Shift`+`Tab` | 切到下一个 / 上一个标签 |
+| `Ctrl`+`1`..`9` | 直接跳到第 N 个标签 |
+| `Ctrl`+滚轮 | 切换标签 |
+| 标签右键 | 新建标签、关闭标签、关闭其他标签、在该目录新开窗口 |
 | 地址栏输入路径回车 | 跳到该目录 |
 | 列表里双击文件夹 | 进入该文件夹 |
 | `Backspace` | 回到上一级（等价于"上一级"按钮） |
 | 列标题单击 | 按该列排序，再点一次切换升序降序 |
 | 右键条目 | 打开上下文菜单（见下） |
-| `Delete` | 把选中项删到回收站 |
-| `Shift`+`Delete` | 永久删除选中项 |
+| `Delete` | 把选中项删到回收站（多选时全部删） |
+| `Shift`+`Delete` | 永久删除选中项（多选时全部删） |
 
-上下文菜单分两类。文件夹上有：打开、在新窗口中打开、在资源管理器中打开、在此处打开命令提示符、在此处打开 PowerShell、删除（回收站）、永久删除、重命名、属性、复制路径、复制名称。文件上少了两个"在此处打开"的项，多一个"在资源管理器中显示"。
+上下文菜单分两类。文件夹上有：打开、在新标签页中打开、在新窗口中打开、在资源管理器中打开、在此处打开命令提示符、在此处打开 PowerShell、删除（回收站）、永久删除、重命名、属性、复制路径、复制名称。文件上少了两个"在此处打开"的项，多一个"在资源管理器中显示"。
 
-"在新窗口中打开"会启动一个独立的本程序进程，并直接定位到选中的文件夹，原来的窗口保持不动。两个窗口互不影响，可以同时盯着两棵不同的目录树。
+**多选操作**：按住 `Ctrl` 或 `Shift` 选中多项后再右键——如果右键落在已选中的条目上，选区保持不变，菜单里的删除（回收站/永久删除）、复制路径、复制名称、属性都作用于全部选中项；右键落在未选中的条目上则选区收缩为这一项。"永久删除"多选时只弹一次确认框，列出要删的条目，确认后一起删；重命名只在单选时出现。
+
+"在新窗口中打开"会启动一个独立的本程序进程，并直接定位到选中的文件夹，原来的窗口保持不动。两个窗口互不影响，可以同时盯着两棵不同的目录树。"在新标签页中打开"则在当前窗口开一个新标签指向该目录。
 
 状态栏实时显示三件事：已扫描的目录数占总数（`Scanning 12 / 340`）、条目总数、累计总大小，以及文件夹与文件的分别计数。扫描在后台多线程进行，界面不会卡住，结果边扫边出。
 
@@ -47,7 +56,7 @@ Config.Msi   MSOCache   $WINDOWS.~BT   $Windows.~WS   WindowsApps   WinSxS
 
 ## 构建
 
-源码是纯 C++17 加 Win32 API，五个 `.cpp` 手工用 `cl.exe` / `link.exe` 编译，没有 `.sln` / `.vcxproj`。依赖库：`user32` `gdi32` `comctl32` `shell32` `shlwapi` `ole32` `oleaut32` `uuid` `advapi32` `kernel32`。
+源码是纯 C++17 加 Win32 API，六个 `.cpp` 手工用 `cl.exe` / `link.exe` 编译，没有 `.sln` / `.vcxproj`。依赖库：`user32` `gdi32` `comctl32` `shell32` `shlwapi` `ole32` `oleaut32` `uuid` `advapi32` `kernel32`。
 
 需要 Visual Studio 2022 的 C++ 工具链。仓库里三个脚本都没能在只装了 **BuildTools**（而非 Community）的机器上直接跑通：
 
@@ -66,8 +75,8 @@ Config.Msi   MSOCache   $WINDOWS.~BT   $Windows.~WS   WindowsApps   WinSxS
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 mkdir out & cd out
 set CFLAGS=/nologo /c /EHsc /EHa /std:c++17 /O2 /Oi /GL /Gy /GR- /W3 /utf-8 /DUNICODE /D_UNICODE /DWIN32 /D_WIN32 /DNDEBUG /DWINVER=0x0601 /D_WIN32_WINNT=0x0601
-for %S in (main MainWindow DirScanner FileUtils SelfTest) do cl.exe %CFLAGS% ..\src\%S.cpp /Fo%S.obj
-link.exe /nologo /MACHINE:X64 /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /OUT:DiskSpaceAnalyzer.exe main.obj MainWindow.obj DirScanner.obj FileUtils.obj SelfTest.obj user32.lib gdi32.lib comctl32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib uuid.lib advapi32.lib kernel32.lib
+for %S in (main MainWindow TabBar DirScanner FileUtils SelfTest) do cl.exe %CFLAGS% ..\src\%S.cpp /Fo%S.obj
+link.exe /nologo /MACHINE:X64 /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /OUT:DiskSpaceAnalyzer.exe main.obj MainWindow.obj TabBar.obj DirScanner.obj FileUtils.obj SelfTest.obj user32.lib gdi32.lib comctl32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib uuid.lib advapi32.lib kernel32.lib
 ```
 
 产物约 390 KB，静态链接 C 运行时，拷到任何 64 位 Windows 上双击即可运行。
@@ -80,7 +89,7 @@ link.exe /nologo /MACHINE:X64 /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /OUT:Di
 DiskSpaceAnalyzer.exe /test
 ```
 
-它会在 exe 同级目录找 `FixtureTest` 作为测试夹具，依次验证默认路径、目录枚举、导航、返回、刷新、路径规范化、非法路径处理、15 次连续快速切换不崩溃、新增文件后刷新能看见，以及"在新窗口中打开"确实拉起了第二个进程。结果写到 `%TEMP%\DSATestResults.log`，同时也打到控制台。
+它会在 exe 同级目录找 `FixtureTest` 作为测试夹具，依次验证默认路径、目录枚举、导航、返回、刷新、路径规范化、非法路径处理、15 次连续快速切换不崩溃、新增文件后刷新能看见、"在新窗口中打开"确实拉起了第二个进程、标签的新建/切换/关闭，以及多选后 `Delete` 会把选中的三个文件全部删掉。结果写到 `%TEMP%\DSATestResults.log`，同时也打到控制台。
 
 跑自测需要自备夹具目录，至少含 6 个条目（例如 `Alpha/`、`Beta/` 两个子目录加四个文件）。夹具不足 6 项时 `T14_FixtureRefresh` 会失败，因为它预期新增一个文件后总数达到 6。
 
@@ -108,6 +117,10 @@ DiskSpaceAnalyzer.exe /test               :: 跑内置自测
 
 ## 已修复的缺陷
 
+**1.2.0 — 多选后右键删除只作用于一项。** 右键命中某行时无条件把选区收缩成这一行，菜单命令又只拿单个路径，所以选中多项后点"永久删除/删除"实际只删了鼠标焦点那一项，其余选中项留在原地。修法：右键落在已选中条目上时保留整个选区；菜单打开前把全部选中项的快照（路径、名称、是否目录）交给命令；删除走一次 `SHFileOperation` 批量处理，永久删除只弹一次确认框；复制路径/名称逐行拼接；属性调用多选属性表。键盘 `Delete` 与 `Shift`+`Delete` 走同一套路径，选几个删几个。
+
+**1.1.3 — 多选右键菜单只作用于焦点项。** 与上面同一根因的早期修复（保留选区 + 批量删除），1.2.0 在其上补齐了多选属性、在新标签页打开、进度/标签整合。
+
 **1.1.2 — 右键菜单可能作用到错误的条目。** 菜单记录的是行号，而不是条目本身。背景扫描结束时 `OnScanComplete` 会调用 `SortItems` 重排列表，而此时菜单可能还开着；等你点"删除"，那个行号已经指向另一个条目了。删错文件这类后果不可逆，所以按数据完整性问题处理。
 
 修法是打开菜单前就把条目的路径、名称、是否目录复制出来，命令一律按路径执行，不再回头读列表。会改变磁盘内容的命令（删除、永久删除、属性、在资源管理器中打开）执行前重新检查路径是否还存在，消失了就只报告不动手；重命名需要在列表里定位，改为按路径反查当前行号，找不到就放弃。键盘的 `Delete` 与 `F2` 走同一套逻辑。
@@ -125,6 +138,7 @@ DiskSpaceAnalyzer.exe /test               :: 跑内置自测
 - 没有权限的目录静默跳过，不报告"有多少空间没能统计"。
 - 删除操作直接调 `SHFileOperation` / `DeleteFile`，不经过回收站的卷影副本；永久删除不弹二次确认以外的保护。
 - 界面只有英文，字符串写死在源码里。
+- 每个标签只保留最近一次浏览的目录，没有后退/前进历史栈。
 
 ## 许可
 
