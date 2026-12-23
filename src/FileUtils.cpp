@@ -219,7 +219,9 @@ int DeleteManyToRecycleBin(HWND hwnd, const std::vector<std::wstring>& paths) {
     fos.hwnd = hwnd;
     fos.wFunc = FO_DELETE;
     fos.pFrom = list.c_str();
-    fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+    // No FOF_SILENT here either: the shell's progress dialog keeps the UI
+    // thread's message pump running for big multi-item operations.
+    fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION;
     fos.fAnyOperationsAborted = FALSE;
 
     int result = SHFileOperationW(&fos);
@@ -247,7 +249,7 @@ bool PermanentDelete(HWND hwnd, const std::wstring& path) {
     if (response != IDYES)
         return false;
 
-    // SHFileOperation with FOF_NORECYCLEBIN for permanent delete
+    // SHFileOperation without FOF_ALLOWUNDO is a permanent delete
     std::wstring filePath = path;
     filePath.push_back(L'\0');
 
@@ -280,7 +282,7 @@ bool PermanentDelete(HWND hwnd, const std::wstring& path) {
         fos2.hwnd = nullptr;
         fos2.wFunc = FO_DELETE;
         fos2.pFrom = path2.c_str();
-        fos2.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+        fos2.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
         SHFileOperationW(&fos2);
     } else {
         DeleteFileW(path.c_str());
@@ -314,8 +316,11 @@ int PermanentDeleteMany(HWND hwnd, const std::vector<std::wstring>& paths) {
     if (response != IDYES)
         return 0;
 
-    // One shell operation for all of them; FOF_WANTNUKEWARNING keeps the
-    // shell's own nuke prompt out of the way since we already confirmed.
+    // One shell operation for all of them. Flags chosen to avoid the 1.2.0
+    // freeze: without FOF_ALLOWUNDO the delete is already permanent (bypass
+    // recycle bin). Dropping FOF_SILENT lets the shell show its progress
+    // dialog, which runs a message pump and keeps the main window alive
+    // instead of being flagged "not responding" while large trees are deleted.
     std::wstring list;
     for (const auto& p : paths) {
         if (p.empty()) continue;
@@ -331,7 +336,7 @@ int PermanentDeleteMany(HWND hwnd, const std::vector<std::wstring>& paths) {
     fos.hwnd = hwnd;
     fos.wFunc = FO_DELETE;
     fos.pFrom = list.c_str();
-    fos.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+    fos.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
     fos.fAnyOperationsAborted = FALSE;
 
     int result = SHFileOperationW(&fos);
@@ -355,7 +360,7 @@ int PermanentDeleteMany(HWND hwnd, const std::vector<std::wstring>& paths) {
                 f2.hwnd = nullptr;
                 f2.wFunc = FO_DELETE;
                 f2.pFrom = one.c_str();
-                f2.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+                f2.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
                 if (SHFileOperationW(&f2) == 0 && !PathExists(p)) ++count;
             } else if (DeleteFileW(p.c_str()) || !PathExists(p)) {
                 ++count;
