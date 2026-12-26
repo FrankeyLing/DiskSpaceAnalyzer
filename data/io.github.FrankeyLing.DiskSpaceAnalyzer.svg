@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="face" x2="0" y2="1">
+      <stop stop-color="#f6f9fc"/>
+      <stop offset="1" stop-color="#b6c6d7"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#283744"/>
+      <stop offset=".15" stop-color="#46576b"/>
+      <stop offset=".85" stop-color="#46576b"/>
+      <stop offset="1" stop-color="#283744"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="108" height="110" rx="19" fill="url(#edge)"/>
+  <rect x="10" y="8" width="108" height="96" rx="19" fill="url(#face)"/>
+  <rect x="87" y="110" width="15" height="4" rx="2" fill="#71f3bf"/>
+  <circle cx="64" cy="57" r="40" fill="#e8f0f7"/>
+  <circle cx="64" cy="55" r="40" fill="#192c43"/>
+  <g transform="translate(64 55)" fill="none" stroke-width="16">
+    <path d="M 2 -26 A 26 26 0 1 1 -16 20.5" stroke="#31d2b0"/>
+    <path d="M -19 17.8 A 26 26 0 0 1 -22 -13.9" stroke="#5aa6ff"/>
+    <path d="M -19.5 -17.2 A 26 26 0 0 1 -2 -26" stroke="#ffb954"/>
+  </g>
+  <circle cx="64" cy="55" r="8" fill="#b6c6d7"/>
+</svg>

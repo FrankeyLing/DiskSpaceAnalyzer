@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Disk Space Analyzer
+Name[zh_CN]=磁盘空间分析器
+Comment=Explore disk usage by file and folder
+Comment[zh_CN]=逐层查看文件和文件夹占用的磁盘空间
+Icon=io.github.FrankeyLing.DiskSpaceAnalyzer
+Exec=disk-space-analyzer %f
+Terminal=false
+StartupNotify=true
+Categories=System;Filesystem;
+MimeType=inode/directory;
+Keywords=disk;storage;space;usage;size;
+Keywords[zh_CN]=磁盘;存储;空间;占用;大小;
