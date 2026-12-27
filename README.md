@@ -140,30 +140,15 @@ Config.Msi   MSOCache   $WINDOWS.~BT   $Windows.~WS   WindowsApps   WinSxS
 
 ## 构建
 
-源码是纯 C++17 加 Win32 API，六个 `.cpp` 手工用 `cl.exe` / `link.exe` 编译，没有 `.sln` / `.vcxproj`。依赖库：`user32` `gdi32` `comctl32` `shell32` `shlwapi` `ole32` `oleaut32` `uuid` `advapi32` `kernel32`。
+Windows 版使用 Visual Studio 的 C++ 工具链。安装 Visual Studio 2022 或独立的 Build Tools 时，请选中“使用 C++ 的桌面开发”工作负载，并安装 Windows 软件开发工具包。
 
-需要 Visual Studio 2022 的 C++ 工具链。仓库里三个脚本都没能在只装了 **BuildTools**（而非 Community）的机器上直接跑通：
-
-- `build.ps1` 和 `build.cmd` 把工具链路径写死成 `...\2022\Community\VC\Tools\MSVC`，Community 不存在时报 `No MSVC found`。
-- `build-vs.cmd` 想用 `vswhere.exe` 自动定位，但调用时没加 `-products *`。vswhere 默认只报 Community 和 Professional 一类的产品，BuildTools 不在其中，于是它输出空、脚本报 `vswhere did not find Visual Studio`。
-
-装的是 BuildTools 的话，先确认 `vcvars64.bat` 的位置：
+在仓库根目录运行以下命令就能生成 64 位发行版。
 
 ```cmd
-"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+build.cmd
 ```
 
-拿到安装根目录后，照着下面的命令编译（把第一行的路径换成你的）。这是交互式 `cmd` 里逐行执行的写法，存成 `.cmd` 文件跑的话把 `%S` 写成 `%%S`：
-
-```cmd
-call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-mkdir out & cd out
-set CFLAGS=/nologo /c /EHsc /EHa /std:c++17 /O2 /Oi /GL /Gy /GR- /W3 /utf-8 /DUNICODE /D_UNICODE /DWIN32 /D_WIN32 /DNDEBUG /DWINVER=0x0601 /D_WIN32_WINNT=0x0601
-for %S in (main MainWindow TabBar DirScanner FileUtils SelfTest) do cl.exe %CFLAGS% ..\src\%S.cpp /Fo%S.obj
-link.exe /nologo /MACHINE:X64 /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /OUT:DiskSpaceAnalyzer.exe main.obj MainWindow.obj TabBar.obj DirScanner.obj FileUtils.obj SelfTest.obj user32.lib gdi32.lib comctl32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib uuid.lib advapi32.lib kernel32.lib
-```
-
-产物约 390 KB，静态链接 C 运行时，拷到任何 64 位 Windows 上双击即可运行。
+脚本会用 `vswhere.exe` 查找编译工具，把运行库静态链接到程序中，并嵌入版本信息和应用程序清单。构建完成后，可以直接运行仓库根目录里的 `DiskSpaceAnalyzer.exe`。
 
 ## 自测
 

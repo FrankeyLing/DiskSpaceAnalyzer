@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a local development package using the libraries on the build host.
+# Resolve binary dependencies using the libraries on the build host.
 set -euo pipefail
 umask 022
 
@@ -21,12 +21,12 @@ install -Dm644 LICENSE "$work/root/usr/share/doc/$name/copyright"
 Package: $name
 Version: $version
 Architecture: $arch
-Maintainer: DiskSpaceAnalyzer local build <noreply@localhost>
+Maintainer: FrankeyLing <49284079+FrankeyLing@users.noreply.github.com>
 Section: utils
 Priority: optional
 Depends: $deps
 Homepage: https://github.com/FrankeyLing/DiskSpaceAnalyzer
-Description: Native disk usage viewer for Linux (local development build)
+Description: Native disk usage viewer for Linux
  Browse folders by allocated space and apparent size in a tabbed window
  or report byte counts from the command line.
 EOF
