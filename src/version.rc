@@ -1,6 +1,8 @@
 #include <winver.h>
 #include "resource.h"
 
+IDI_DISK_SPACE_ANALYZER ICON "DiskSpaceAnalyzer.ico"
+
 1 VERSIONINFO
  FILEVERSION APP_VERSION_NUM
  PRODUCTVERSION APP_VERSION_NUM

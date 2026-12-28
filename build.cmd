@@ -29,7 +29,7 @@ set "CFLAGS=%CFLAGS% /I"%SRC_DIR%""
 
 echo Compiling...
 
-rc.exe /nologo /fo version.res "%SRC_DIR%\version.rc"
+rc.exe /nologo /i "%PROJECT_ROOT%data" /fo version.res "%SRC_DIR%\version.rc"
 if errorlevel 1 goto :error
 
 cl.exe %CFLAGS% "%SRC_DIR%\main.cpp" /Fomain.obj

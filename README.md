@@ -84,7 +84,9 @@ make check
 
 ## Windows 版
 
-Windows 版可以直接运行单个 `DiskSpaceAnalyzer.exe` 文件。下面的操作说明、构建脚本和自测参数适用于 Windows。
+[下载页面](https://github.com/FrankeyLing/DiskSpaceAnalyzer/releases)提供 64 位 Windows 安装包和便携版。运行文件名中带有 `Setup` 的安装包后，当前用户就能从开始菜单和桌面启动程序。安装时可以取消创建桌面快捷方式。卸载时可以在 Windows 设置的“已安装的应用”中搜索“Disk Space Analyzer”。
+
+如果想直接运行便携版，可以下载单个 `DiskSpaceAnalyzer.exe` 文件。
 
 ## 它解决什么问题
 
@@ -148,7 +150,9 @@ Windows 版使用 Visual Studio 的 C++ 工具链。安装 Visual Studio 2022 �
 build.cmd
 ```
 
-脚本会用 `vswhere.exe` 查找编译工具，把运行库静态链接到程序中，并嵌入版本信息和应用程序清单。构建完成后，可以直接运行仓库根目录里的 `DiskSpaceAnalyzer.exe`。
+脚本会用 `vswhere.exe` 查找编译工具，把运行库静态链接到程序中，并嵌入应用图标、版本信息和应用程序清单。构建完成后，可以直接运行仓库根目录里的 `DiskSpaceAnalyzer.exe`。
+
+要生成安装包，可以用 Inno Setup 6.4.1 编译 `tools\installer.iss`。脚本会读取 `build\DiskSpaceAnalyzer.exe` 的产品版本号，并把安装包放在 `build` 目录下。
 
 ## 自测
 

@@ -1,5 +1,8 @@
 #pragma once
 
+// Application icon
+#define IDI_DISK_SPACE_ANALYZER 101
+
 // Control IDs
 #define IDC_ADDRESS_BAR     1001
 #define IDC_BROWSE_BTN      1002
@@ -59,8 +62,8 @@
 // Application constants
 #define APP_NAME        L"DiskSpaceAnalyzer"
 #define APP_TITLE       L"Disk Space Analyzer"
-#define APP_VERSION     L"1.3.0"
-#define APP_VERSION_NUM 1,3,0,0
+#define APP_VERSION     L"1.3.1"
+#define APP_VERSION_NUM 1,3,1,0
 #define DEFAULT_WIDTH   960
 #define DEFAULT_HEIGHT  680
 #define MIN_WIDTH       780

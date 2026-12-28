@@ -44,11 +44,13 @@ bool MainWindow::Create(int nCmdShow) {
     wc.lpfnWndProc = WndProcStatic;
     wc.cbWndExtra = sizeof(LONG_PTR);
     wc.hInstance = m_hInstance;
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    const auto icon = MAKEINTRESOURCEW(IDI_DISK_SPACE_ANALYZER);
+    wc.hIcon = LoadIconW(m_hInstance, icon);
+    wc.hIconSm = static_cast<HICON>(LoadImageW(m_hInstance, icon, IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = CLASS_NAME;
-    wc.hIconSm = wc.hIcon;
 
     if (!RegisterClassExW(&wc)) return false;
 

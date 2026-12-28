@@ -10,8 +10,10 @@ $SrcDir = Join-Path $ProjectRoot "src"
 $OutDir = Join-Path $ProjectRoot "build"
 $ExeName = "DiskSpaceAnalyzer.exe"
 
-# VS 2022 paths
-$VSRoot = "C:\Program Files\Microsoft Visual Studio\2022\Community"
+# Locate Visual Studio or the standalone Build Tools.
+$VSWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$VSRoot = & $VSWhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $VSRoot) { throw "Install the Visual Studio C++ build tools." }
 $MSVCRoot = "$VSRoot\VC\Tools\MSVC"
 
 # Detect MSVC version
@@ -36,6 +38,7 @@ if (-not $SDKVersions) {
 $SDKVersion = $SDKVersions[0].Name
 $SDKInclude = "$SDKRoot\Include\$SDKVersion"
 $SDKLib = "$SDKRoot\Lib\$SDKVersion"
+$RcExe = "$SDKRoot\bin\$SDKVersion\$HostArch\rc.exe"
 
 Write-Host "MSVC: $MSVCDir"
 Write-Host "SDK: $SDKVersion"
@@ -54,12 +57,20 @@ if (-not (Test-Path $OutDir)) {
 # Change to output directory so .obj files land there
 Push-Location $OutDir
 
+# Embed the application icon and version from the same resources as build.cmd.
+& $RcExe /nologo /i "$ProjectRoot\data" /i "$SDKInclude\um" /i "$SDKInclude\shared" /fo version.res "$SrcDir\version.rc"
+if ($LASTEXITCODE -ne 0) {
+    Pop-Location
+    throw "Resource compilation failed"
+}
+
 # Source files
 $SourceFiles = @(
     (Join-Path $SrcDir "main.cpp"),
     (Join-Path $SrcDir "MainWindow.cpp"),
     (Join-Path $SrcDir "DirScanner.cpp"),
     (Join-Path $SrcDir "FileUtils.cpp"),
+    (Join-Path $SrcDir "SelfTest.cpp"),
     (Join-Path $SrcDir "TabBar.cpp")
 )
 
@@ -74,8 +85,8 @@ $CompileArgs = @(
     "/GL",
     "/MT",
     "/W3",
+    "/utf-8",
     "/D", "NDEBUG",
-    "/D", "WIN32_LEAN_AND_MEAN",
     "/D", "UNICODE",
     "/D", "_UNICODE",
     "/D", "_WIN32_WINNT=0x0601",
@@ -94,7 +105,7 @@ foreach ($src in $SourceFiles) {
     $name = [System.IO.Path]::GetFileNameWithoutExtension($src)
     Write-Host "Compiling $name.cpp..."
     
-    $allArgs = $CompileArgs + @("/Fo", $name, "`"$src`"")
+    $allArgs = $CompileArgs + @("/Fo$name.obj", $src)
     & $ClExe $allArgs
     if ($LASTEXITCODE -ne 0) {
         Pop-Location
@@ -110,15 +121,17 @@ Write-Host "Linking..."
 
 $LinkArgs = @(
     "/nologo",
-    "/OUT:`"$ExeName`"",
+    "/OUT:$ExeName",
     "/MACHINE:X64",
     "/SUBSYSTEM:WINDOWS",
+    "/MANIFEST:EMBED",
     "/LTCG",
     "/OPT:REF",
     "/OPT:ICF",
-    "/LIBPATH:`"$MSVCDir\lib\$TargetArch`"",
-    "/LIBPATH:`"$SDKLib\um\$TargetArch`"",
-    "/LIBPATH:`"$SDKLib\ucrt\$TargetArch`""
+    "/LIBPATH:$MSVCDir\lib\$TargetArch",
+    "/LIBPATH:$SDKLib\um\$TargetArch",
+    "/LIBPATH:$SDKLib\ucrt\$TargetArch",
+    "version.res"
 )
 
 # Add all .obj files
@@ -138,14 +151,16 @@ $LinkArgs += @(
     "kernel32.lib"
 )
 
-& $ClExe $LinkArgs
-if ($LASTEXITCODE -ne 0) {
+# The linker also invokes rc.exe to embed the application manifest.
+$OriginalPath = $env:PATH
+try {
+    $env:PATH = "$(Split-Path -Parent $RcExe);$OriginalPath"
+    & "$BinDir\link.exe" $LinkArgs
+    if ($LASTEXITCODE -ne 0) { throw "Linking failed" }
+} finally {
+    $env:PATH = $OriginalPath
     Pop-Location
-    Write-Error "Linking failed"
-    exit 1
 }
-
-Pop-Location
 
 # Copy final exe
 $BuildExe = Join-Path $OutDir $ExeName
