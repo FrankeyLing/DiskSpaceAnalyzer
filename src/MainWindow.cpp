@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include <shellapi.h>
 #include <windowsx.h>
 #include <algorithm>
 
@@ -12,6 +13,26 @@ const wchar_t* MainWindow::CLASS_NAME = L"DiskSpaceAnalyzerMainWindow";
 #define WM_SCAN_DONE    (WM_APP + 2)
 
 namespace {
+
+constexpr UINT WM_TRAYICON = WM_APP + 3;
+constexpr UINT WM_HIDE_IN_TRAY = WM_APP + 4;
+constexpr wchar_t SettingsKey[] = L"Software\\FrankeyLing\\DiskSpaceAnalyzer";
+constexpr wchar_t TraySetting[] = L"MinimizeToTray";
+
+bool MinimizeToTray() {
+    DWORD enabled = 1;
+    DWORD size = sizeof(enabled);
+    return RegGetValueW(HKEY_CURRENT_USER, SettingsKey, TraySetting, RRF_RT_REG_DWORD,
+                        nullptr, &enabled, &size) != ERROR_SUCCESS || enabled != 0;
+}
+
+NOTIFYICONDATAW TrayIcon(HWND hwnd) {
+    NOTIFYICONDATAW icon = {};
+    icon.cbSize = sizeof(icon);
+    icon.hWnd = hwnd;  // The window and ID together distinguish separate instances.
+    icon.uID = IDI_DISK_SPACE_ANALYZER;
+    return icon;
+}
 
 std::wstring TabTitleFor(const std::wstring& path) {
     if (path.empty()) return L"New Tab";
@@ -92,10 +113,48 @@ LRESULT CALLBACK MainWindow::WndProcStatic(HWND hwnd, UINT msg, WPARAM wp, LPARA
 }
 
 LRESULT MainWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
+    if (m_inTray && msg == m_taskbarCreated) {
+        // Explorer may have restarted. Keep the window reachable on failure.
+        if (!AddTrayIcon()) ShowWindow(m_hwnd, SW_RESTORE);
+        return 0;
+    }
     switch (msg) {
     case WM_CREATE:        return OnCreate();
     case WM_DESTROY:       return OnDestroy();
-    case WM_SIZE:          return OnSize(LOWORD(lp), HIWORD(lp));
+    case WM_INITMENUPOPUP:
+        if (HIWORD(lp)) {
+            CheckMenuItem(reinterpret_cast<HMENU>(wp), IDM_MINIMIZE_TO_TRAY,
+                          MF_BYCOMMAND | (MinimizeToTray() ? MF_CHECKED : MF_UNCHECKED));
+        }
+        break;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) == IDM_MINIMIZE_TO_TRAY) {
+            const DWORD enabled = !MinimizeToTray();
+            if (RegSetKeyValueW(HKEY_CURRENT_USER, SettingsKey, TraySetting,
+                                REG_DWORD, &enabled, sizeof(enabled)) != ERROR_SUCCESS) {
+                MessageBoxW(m_hwnd, L"Could not save the minimize preference.",
+                            APP_TITLE, MB_OK | MB_ICONWARNING);
+            }
+            return 0;
+        }
+        break;
+    case WM_SIZE:
+        if (wp == SIZE_MINIMIZED) {
+            // Let Windows finish minimizing before changing visibility.
+            if (MinimizeToTray()) PostMessageW(m_hwnd, WM_HIDE_IN_TRAY, 0, 0);
+            return 0;
+        }
+        if (wp == SIZE_RESTORED || wp == SIZE_MAXIMIZED) RemoveTrayIcon();
+        return OnSize(LOWORD(lp), HIWORD(lp));
+    case WM_HIDE_IN_TRAY:
+        if (!m_inDestroy && !m_inTray && IsIconic(m_hwnd) && AddTrayIcon()) {
+            m_inTray = true;
+            ShowWindow(m_hwnd, SW_HIDE);
+        }
+        return 0;
+    case WM_TRAYICON:
+        if (m_inTray && HIWORD(lp) == IDI_DISK_SPACE_ANALYZER) OnTrayIcon(wp, lp);
+        return 0;
     case WM_NOTIFY:        return OnNotify(reinterpret_cast<NMHDR*>(lp));
     case WM_CONTEXTMENU:   return OnContextMenu(reinterpret_cast<HWND>(wp),
                                                  GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
@@ -108,6 +167,63 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL:    return OnMouseWheel(wp, lp);
     }
     return DefWindowProcW(m_hwnd, msg, wp, lp);
+}
+
+bool MainWindow::AddTrayIcon() {
+    auto icon = TrayIcon(m_hwnd);
+    icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    icon.uCallbackMessage = WM_TRAYICON;
+    icon.hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(m_hwnd, GCLP_HICONSM));
+    if (!m_taskbarCreated || !icon.hIcon) return false;
+    GetWindowTextW(m_hwnd, icon.szTip, ARRAYSIZE(icon.szTip));
+    // A taskbar refresh can leave the earlier icon in place.
+    if (!Shell_NotifyIconW(NIM_ADD, &icon) && !Shell_NotifyIconW(NIM_MODIFY, &icon))
+        return false;
+    icon.uVersion = NOTIFYICON_VERSION_4;
+    if (Shell_NotifyIconW(NIM_SETVERSION, &icon)) return true;
+    Shell_NotifyIconW(NIM_DELETE, &icon);
+    return false;
+}
+
+void MainWindow::RemoveTrayIcon() {
+    if (!m_inTray) return;
+    m_inTray = false;
+    auto icon = TrayIcon(m_hwnd);
+    Shell_NotifyIconW(NIM_DELETE, &icon);
+}
+
+void MainWindow::OnTrayIcon(WPARAM wp, LPARAM lp) {
+    if (m_menuOpen) return;
+    const UINT event = LOWORD(lp);
+    if (event == WM_CONTEXTMENU) {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        AppendMenuW(menu, MF_STRING, IDM_TRAY_RESTORE, L"&Restore");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, IDM_FILE_EXIT, L"E&xit");
+        SetMenuDefaultItem(menu, IDM_TRAY_RESTORE, FALSE);
+        m_menuOpen = true;
+        SetForegroundWindow(m_hwnd);
+        const UINT command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                                            GET_X_LPARAM(wp), GET_Y_LPARAM(wp), 0, m_hwnd, nullptr);
+        DestroyMenu(menu);
+        m_menuOpen = false;
+        if (!m_inTray) return;
+        PostMessageW(m_hwnd, WM_NULL, 0, 0);
+        if (command == IDM_FILE_EXIT) {
+            PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+            return;
+        }
+        if (command != IDM_TRAY_RESTORE) {
+            auto icon = TrayIcon(m_hwnd);
+            Shell_NotifyIconW(NIM_SETFOCUS, &icon);
+            return;
+        }
+    } else if (event != WM_LBUTTONUP && event != NIN_SELECT && event != NIN_KEYSELECT) {
+        return;
+    }
+    ShowWindow(m_hwnd, SW_RESTORE);
+    SetForegroundWindow(m_hwnd);
 }
 
 LRESULT MainWindow::OnGetMinMaxInfo(LPARAM lp) {
@@ -131,6 +247,12 @@ LRESULT MainWindow::OnMouseWheel(WPARAM wp, LPARAM lp) {
 // ===================== lifecycle =====================
 
 LRESULT MainWindow::OnCreate() {
+    HMENU systemMenu = GetSystemMenu(m_hwnd, FALSE);
+    InsertMenuW(systemMenu, SC_CLOSE, MF_BYCOMMAND | MF_STRING |
+                (MinimizeToTray() ? MF_CHECKED : MF_UNCHECKED),
+                IDM_MINIMIZE_TO_TRAY, L"Minimize to &tray");
+    InsertMenuW(systemMenu, SC_CLOSE, MF_BYCOMMAND | MF_SEPARATOR, 0, nullptr);
+
     NONCLIENTMETRICSW ncm = {};
     ncm.cbSize = sizeof(ncm);
     SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
@@ -187,6 +309,7 @@ LRESULT MainWindow::OnCreate() {
 LRESULT MainWindow::OnDestroy() {
     // Stop accepting updates and tear down every tab's scanner session.
     m_inDestroy = true;
+    RemoveTrayIcon();
     for (auto& t : m_tabs) {
         if (t && t->session) t->session->cancelled.store(true);
     }

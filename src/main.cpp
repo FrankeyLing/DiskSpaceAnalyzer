@@ -3,6 +3,7 @@
 #include <commctrl.h>
 #include <cstdlib>
 #include <cwctype>
+#include <memory>
 #include <string>
 #include "MainWindow.h"
 #include "SelfTest.h"
@@ -92,12 +93,26 @@ static std::wstring ParseDirectoryArgument(const std::wstring& cmdLine) {
     return path;
 }
 
+// Only running copies of the installed binary should hold up its upgrade
+// or removal. Each window owns one handle, without locking out other windows.
+static HANDLE MarkInstalledInstance() {
+    wchar_t installed[MAX_PATH] = {};
+    DWORD bytes = sizeof(installed);
+    if (RegGetValueW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\DiskSpaceAnalyzer.exe",
+            nullptr, RRF_RT_REG_SZ, nullptr, installed, &bytes) != ERROR_SUCCESS) return nullptr;
+    wchar_t path[MAX_PATH] = {};
+    DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!length || length >= MAX_PATH || _wcsicmp(installed, path) != 0) return nullptr;
+    return CreateMutexW(nullptr, FALSE, L"Local\\io.github.FrankeyLing.DiskSpaceAnalyzer.Installed");
+}
+
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                      LPWSTR lpCmdLine, int nCmdShow) {
-    // Check for self-test mode: /test or --test
+    std::unique_ptr<void, decltype(&CloseHandle)> running(MarkInstalledInstance(), CloseHandle);
     std::wstring cmd(lpCmdLine ? lpCmdLine : L"");
-    bool selfTest = (cmd.find(L"/test") != std::wstring::npos ||
-                     cmd.find(L"--test") != std::wstring::npos);
+    // The Explorer command can pass a folder whose name contains "--test".
+    const bool selfTest = cmd == L"/test" || cmd == L"--test";
 
     // A bare directory argument means "start here". This is how the
     // "Open in New Window" context command hands off to a second process.

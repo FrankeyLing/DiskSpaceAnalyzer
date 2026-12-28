@@ -19,6 +19,9 @@
 #define IDM_VIEW_LARGE_ICON 2003
 #define IDM_VIEW_DETAILS    2004
 #define IDM_HELP_ABOUT      2005
+#define IDM_TRAY_RESTORE    2006
+// Custom system-menu commands leave the low four bits to Windows.
+#define IDM_MINIMIZE_TO_TRAY 0x1010
 
 // Context menu IDs
 #define IDM_CTX_OPEN             3001
@@ -62,8 +65,8 @@
 // Application constants
 #define APP_NAME        L"DiskSpaceAnalyzer"
 #define APP_TITLE       L"Disk Space Analyzer"
-#define APP_VERSION     L"1.3.1"
-#define APP_VERSION_NUM 1,3,1,0
+#define APP_VERSION     L"1.3.2"
+#define APP_VERSION_NUM 1,3,2,0
 #define DEFAULT_WIDTH   960
 #define DEFAULT_HEIGHT  680
 #define MIN_WIDTH       780

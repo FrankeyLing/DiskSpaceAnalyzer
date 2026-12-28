@@ -52,6 +52,10 @@ private:
     LRESULT OnGetMinMaxInfo(LPARAM lp);
     LRESULT OnMouseWheel(WPARAM wp, LPARAM lp);
 
+    bool AddTrayIcon();
+    void RemoveTrayIcon();
+    void OnTrayIcon(WPARAM wp, LPARAM lp);
+
     // Scan notifications (session-based, generation-checked)
     LRESULT OnScanItemReady(WPARAM wp, LPARAM lp);
     LRESULT OnScanComplete(WPARAM wp, LPARAM lp);
@@ -136,6 +140,9 @@ private:
     HWND m_hwndRefreshBtn = nullptr;
     HWND m_hwndListView = nullptr;
     HWND m_hwndStatusBar = nullptr;
+
+    const UINT m_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    bool m_inTray = false;
 
     // Data
     std::wstring m_initialPath;  // from the command line, may be empty

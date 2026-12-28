@@ -88,6 +88,14 @@ make check
 
 如果想直接运行便携版，可以下载单个 `DiskSpaceAnalyzer.exe` 文件。
 
+### 系统托盘与资源管理器
+
+从 1.3.2 起，Windows 版默认会在最小化后把窗口隐藏到系统托盘。程序会保留已打开的标签页，并继续扫描。单击托盘图标就能还原窗口。打开多个窗口时，可以将鼠标悬停在各自的托盘图标上查看目录。要退出其中一个窗口，可以右键单击它的图标并选择 `Exit`，也可以直接关闭窗口。
+
+如果希望最小化后在任务栏保留窗口，可以右键单击标题栏，取消勾选 `Minimize to tray`。程序会记住当前用户的选择。
+
+安装时可以勾选资源管理器集成。这样就能右键单击文件夹、驱动器或文件夹内的空白处，选择 `Analyze disk space` 扫描该目录。在 Windows 11 上，这个命令可能位于“显示更多选项”中。重新运行安装包就可以更改桌面快捷方式和右键菜单选项。升级或卸载前应先退出所有安装版窗口，包括已经最小化到托盘的窗口。
+
 ## 它解决什么问题
 
 系统自带的资源管理器只能告诉你文件夹有多大，却不能告诉你这层目录里到底是谁在吃空间。你点开一个 300 GB 的文件夹，看到十几个子目录，得一个个右键属性才能判断该删哪个。
@@ -152,9 +160,23 @@ build.cmd
 
 脚本会用 `vswhere.exe` 查找编译工具，把运行库静态链接到程序中，并嵌入应用图标、版本信息和应用程序清单。构建完成后，可以直接运行仓库根目录里的 `DiskSpaceAnalyzer.exe`。
 
-要生成安装包，可以用 Inno Setup 6.4.1 编译 `tools\installer.iss`。脚本会读取 `build\DiskSpaceAnalyzer.exe` 的产品版本号，并把安装包放在 `build` 目录下。
+要生成 Windows 安装包，可以安装 Inno Setup 6.4.1，然后在仓库根目录运行下面的命令。脚本会重新构建程序，再按程序的产品版本号为安装包命名。安装包会保存在 `build` 目录下。
+
+```powershell
+.\tools\package-windows.ps1
+```
+
+如果编译器安装在自定义目录，可以通过 `-Compiler` 指定 `ISCC.exe` 的完整路径。
 
 ## 自测
+
+在已启用 `Minimize to tray` 的 Windows 桌面上，可以从 Visual Studio 的开发人员命令提示符运行托盘测试。测试会打开两个独立窗口，在每个窗口中创建两个标签页，然后验证最小化、还原、托盘图标重建和退出。
+
+```cmd
+cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0601 ^
+   tools\tray_regression.cpp user32.lib shell32.lib
+tray_regression.exe DiskSpaceAnalyzer.exe data
+```
 
 程序内置一套窗口级自测，不依赖外部框架。以 `/test` 参数启动：
 

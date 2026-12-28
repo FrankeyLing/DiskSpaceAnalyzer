@@ -4,7 +4,7 @@ set -euo pipefail
 umask 022
 
 name=disk-space-analyzer
-version=1.3.1
+version=1.3.2
 arch=$(dpkg --print-architecture)
 package="${name}_${version}_${arch}.deb"
 work=${1:?Run make deb to stage the package}
